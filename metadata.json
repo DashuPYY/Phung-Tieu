@@ -1,0 +1,6 @@
+{
+  "name": "简账 LedgerMCP",
+  "description": "支持 AI 自然语言自动记账、MCP (Model Context Protocol) 协议与 OpenAPI REST 接口的智能记账本应用。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,615 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { AiAssistantView } from './components/AiAssistantView';
+import { BudgetsView } from './components/BudgetsView';
+import { McpApiView } from './components/McpApiView';
+import { OverviewView } from './components/OverviewView';
+import { NavTab, Sidebar } from './components/Sidebar';
+import { TopBar } from './components/TopBar';
+import { TransactionModal } from './components/TransactionModal';
+import { FormattedAuthError, formatFirebaseAuthError } from './lib/authError';
+import { auth, firebaseProjectId, googleAuthProvider } from './lib/firebase';
+import {
+  createFirestoreTransaction,
+  deleteFirestoreTransaction,
+  ensureUserProfile,
+  revokeFirestoreApiKey,
+  saveFirestoreApiKey,
+  subscribeUserApiKeys,
+  subscribeUserBudgets,
+  subscribeUserTransactions,
+  updateFirestoreTransaction,
+  upsertFirestoreBudget,
+} from './lib/firestoreLedger';
+import { getCurrentMonthString, getTodayDateString } from './shared/ledgerLogic';
+import {
+  AiChatMessage,
+  AiToolTrace,
+  ApiKeyMetadata,
+  CategoryBudget,
+  SEED_BUDGETS,
+  SEED_TRANSACTIONS,
+  Transaction,
+  TransactionInput,
+} from './shared/types';
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthString());
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Auth state
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [bannerError, setBannerError] = useState<FormattedAuthError | null>(null);
+
+  // Ephemeral sandbox token (in memory only, never localStorage) for unauthenticated preview/playground
+  const [sandboxToken, setSandboxToken] = useState<string | null>(null);
+
+  // Ledger state (cloud-synced when signed in, deterministic local seed when signed out)
+  const [transactions, setTransactions] = useState<Transaction[]>(SEED_TRANSACTIONS);
+  const [budgets, setBudgets] = useState<CategoryBudget[]>(SEED_BUDGETS);
+  const [apiKeys, setApiKeys] = useState<ApiKeyMetadata[]>([]);
+
+  // Modal state
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+
+  // AI chat state
+  const [chatMessages, setChatMessages] = useState<AiChatMessage[]>([]);
+  const [aiLoading, setAiLoading] = useState(false);
+
+  const transactionsRef = useRef<Transaction[]>(transactions);
+  transactionsRef.current = transactions;
+
+  // Initialize Firebase Auth listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        try {
+          await ensureUserProfile(nextUser);
+        } catch (err) {
+          setBannerError({
+            message: err instanceof Error ? err.message : '初始化云端用户配置时发生错误。',
+          });
+        }
+      } else {
+        setTransactions(SEED_TRANSACTIONS);
+        setBudgets(SEED_BUDGETS);
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Mint ephemeral sandbox session in memory when signed out
+  useEffect(() => {
+    if (!authReady || user) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/sandbox/session', { method: 'POST' });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          apiKey: string;
+          keyMeta: ApiKeyMetadata;
+        };
+        if (!cancelled) {
+          setSandboxToken(data.apiKey);
+          setApiKeys([
+            {
+              ...data.keyMeta,
+              userId: 'sandbox',
+            },
+          ]);
+        }
+      } catch {
+        // sandbox init failure will surface on API call
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
+
+  // Helper to get active Bearer token (Firebase ID token when signed in, else in-memory sandbox token)
+  const getAuthToken = useCallback(async (): Promise<string | null> => {
+    if (user) {
+      return user.getIdToken();
+    }
+    return sandboxToken;
+  }, [user, sandboxToken]);
+
+  // Firestore real-time subscriptions when signed in
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const unsubTx = subscribeUserTransactions(
+      user.uid,
+      (items) => {
+        setTransactions(items);
+      },
+      (err) => setBannerError({ message: err.message }),
+    );
+    const unsubBudgets = subscribeUserBudgets(
+      user.uid,
+      (items) => setBudgets(items),
+      (err) => setBannerError({ message: err.message }),
+    );
+    const unsubKeys = subscribeUserApiKeys(
+      user.uid,
+      (items) => setApiKeys(items),
+      (err) => setBannerError({ message: err.message }),
+    );
+    return () => {
+      unsubTx();
+      unsubBudgets();
+      unsubKeys();
+    };
+  }, [authReady, user]);
+
+  // Sync client ledger snapshot to server store so MCP/REST queries see latest records
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const token = await getAuthToken();
+      if (!token || !active) return;
+      try {
+        await fetch('/api/sync/snapshot', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ transactions }),
+        });
+      } catch {
+        // ignore transient sync network hiccup
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [transactions, getAuthToken]);
+
+  // Pull inbound mutations written via external MCP / REST API clients into local / Firestore state
+  const pullInboundMutations = useCallback(async () => {
+    const token = await getAuthToken();
+    if (!token) return;
+    try {
+      const res = await fetch('/api/sync/inbound', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        events: {
+          action: 'upsert' | 'delete';
+          transaction?: Transaction;
+          transactionId?: string;
+        }[];
+      };
+      if (!data.events || data.events.length === 0) return;
+
+      for (const evt of data.events) {
+        if (evt.action === 'upsert' && evt.transaction) {
+          const incoming = evt.transaction;
+          if (user) {
+            await createFirestoreTransaction(user.uid, incoming, incoming.id);
+          } else {
+            setTransactions((prev) => {
+              const filtered = prev.filter((t) => t.id !== incoming.id);
+              return [incoming, ...filtered];
+            });
+          }
+        } else if (evt.action === 'delete' && evt.transactionId) {
+          const delId = evt.transactionId;
+          if (user) {
+            await deleteFirestoreTransaction(delId);
+          } else {
+            setTransactions((prev) => prev.filter((t) => t.id !== delId));
+          }
+        }
+      }
+    } catch {
+      // ignore polling hiccup
+    }
+  }, [getAuthToken, user]);
+
+  // Poll inbound external MCP/API mutations every 6 seconds while tab is open
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void pullInboundMutations();
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [pullInboundMutations]);
+
+  // Auth handlers
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    setBannerError(null);
+    try {
+      await signInWithPopup(auth, googleAuthProvider);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err, window.location, firebaseProjectId);
+      if (formatted) {
+        setBannerError(formatted);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
+
+  // Manual CRUD handlers
+  const handleSaveTransaction = async (input: TransactionInput, editingId?: string) => {
+    if (user) {
+      if (editingId) {
+        await updateFirestoreTransaction(editingId, input);
+      } else {
+        await createFirestoreTransaction(user.uid, input);
+      }
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (editingId) {
+      setTransactions((prev) =>
+        prev.map((tx) =>
+          tx.id === editingId
+            ? {
+                ...tx,
+                ...input,
+                currency: input.currency ?? tx.currency,
+                merchant: input.merchant ?? '',
+                note: input.note ?? '',
+                paymentMethod: input.paymentMethod ?? tx.paymentMethod,
+                occurredOn: input.occurredOn ?? tx.occurredOn,
+                updatedAt: now,
+              }
+            : tx,
+        ),
+      );
+    } else {
+      const created: Transaction = {
+        id: `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: 'sandbox',
+        type: input.type,
+        amount: input.amount,
+        currency: input.currency ?? 'CNY',
+        category: input.category,
+        merchant: input.merchant ?? '',
+        note: input.note ?? '',
+        paymentMethod: input.paymentMethod ?? '微信支付',
+        occurredOn: input.occurredOn ?? getTodayDateString(),
+        source: input.source ?? 'manual',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setTransactions((prev) => [created, ...prev]);
+    }
+  };
+
+  const handleDeleteTransaction = async (id: string) => {
+    if (user) {
+      await deleteFirestoreTransaction(id);
+    } else {
+      setTransactions((prev) => prev.filter((t) => t.id !== id));
+    }
+  };
+
+  const handleSaveBudget = async (category: string, monthlyLimit: number) => {
+    const existing = budgets.find((b) => b.category === category);
+    if (user) {
+      await upsertFirestoreBudget(user.uid, existing?.id, category, monthlyLimit);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    if (existing) {
+      setBudgets((prev) =>
+        prev.map((b) =>
+          b.id === existing.id ? { ...b, monthlyLimit, updatedAt: now } : b,
+        ),
+      );
+    } else {
+      setBudgets((prev) => [
+        ...prev,
+        {
+          id: `bgt_${Date.now().toString(36)}`,
+          userId: 'sandbox',
+          category,
+          monthlyLimit,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
+    }
+  };
+
+  // AI Bookkeeping handler (used by both Overview quick bar and AI Assistant tab)
+  const executeAiBookkeeping = async (
+    text: string,
+    includeHistory: boolean,
+  ): Promise<{ reply: string; toolTraces: AiToolTrace[]; addedCount: number }> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话正在初始化，请稍后再试。');
+    }
+
+    const res = await fetch('/api/ai/bookkeep', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        message: text,
+        todayDate: getTodayDateString(),
+        transactions: transactionsRef.current,
+        history: includeHistory
+          ? chatMessages.slice(-8).map((m) => ({ role: m.role, content: m.content }))
+          : [],
+      }),
+    });
+
+    const data = (await res.json()) as {
+      reply?: string;
+      toolTraces?: AiToolTrace[];
+      added?: Transaction[];
+      deletedIds?: string[];
+      error?: string;
+    };
+
+    if (!res.ok) {
+      throw new Error(data.error || 'AI 记账服务调用失败。');
+    }
+
+    const added = data.added ?? [];
+    const deletedIds = data.deletedIds ?? [];
+
+    if (added.length > 0) {
+      if (user) {
+        for (const tx of added) {
+          await createFirestoreTransaction(user.uid, tx, tx.id);
+        }
+      } else {
+        setTransactions((prev) => [...added, ...prev]);
+      }
+    }
+
+    if (deletedIds.length > 0) {
+      if (user) {
+        for (const delId of deletedIds) {
+          await deleteFirestoreTransaction(delId);
+        }
+      } else {
+        const delSet = new Set(deletedIds);
+        setTransactions((prev) => prev.filter((t) => !delSet.has(t.id)));
+      }
+    }
+
+    return {
+      reply: data.reply || '已完成处理。',
+      toolTraces: data.toolTraces ?? [],
+      addedCount: added.length,
+    };
+  };
+
+  const handleSendChatMessage = async (text: string) => {
+    const userMsg: AiChatMessage = {
+      id: `msg_u_${Date.now()}`,
+      role: 'user',
+      content: text,
+      createdAt: new Date().toISOString(),
+    };
+    setChatMessages((prev) => [...prev, userMsg]);
+    setAiLoading(true);
+
+    try {
+      const result = await executeAiBookkeeping(text, true);
+      const assistantMsg: AiChatMessage = {
+        id: `msg_a_${Date.now()}`,
+        role: 'assistant',
+        content: result.reply,
+        toolTraces: result.toolTraces,
+        createdAt: new Date().toISOString(),
+      };
+      setChatMessages((prev) => [...prev, assistantMsg]);
+    } catch (err) {
+      const assistantMsg: AiChatMessage = {
+        id: `msg_e_${Date.now()}`,
+        role: 'assistant',
+        content: err instanceof Error ? err.message : 'AI 记账调用失败，请稍后重试。',
+        createdAt: new Date().toISOString(),
+        error: true,
+      };
+      setChatMessages((prev) => [...prev, assistantMsg]);
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  // API Key handlers
+  const handleCreateApiKey = async (label: string): Promise<string> => {
+    const token = await getAuthToken();
+    if (!token) throw new Error('尚未获得访问会话，请刷新重试。');
+
+    const res = await fetch('/api/keys', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ label }),
+    });
+    const data = (await res.json()) as {
+      rawKey?: string;
+      key?: ApiKeyMetadata & { keyHash: string };
+      error?: string;
+    };
+    if (!res.ok || !data.rawKey || !data.key) {
+      throw new Error(data.error || '生成 API Key 失败');
+    }
+
+    if (user) {
+      await saveFirestoreApiKey(user.uid, {
+        id: data.key.id,
+        label: data.key.label,
+        keyPrefix: data.key.keyPrefix,
+        keyHash: data.key.keyHash,
+      });
+    } else {
+      const { keyHash: _omit, ...meta } = data.key;
+      setApiKeys((prev) => [meta, ...prev]);
+    }
+
+    return data.rawKey;
+  };
+
+  const handleRevokeApiKey = async (keyId: string) => {
+    const token = await getAuthToken();
+    if (token) {
+      await fetch(`/api/keys/${encodeURIComponent(keyId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+    if (user) {
+      await revokeFirestoreApiKey(keyId);
+    } else {
+      setApiKeys((prev) =>
+        prev.map((k) => (k.id === keyId ? { ...k, status: 'revoked' } : k)),
+      );
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        user={user}
+        authLoading={authLoading}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <TopBar
+          activeTab={activeTab}
+          selectedMonth={selectedMonth}
+          onChangeMonth={setSelectedMonth}
+          onOpenNewModal={() => {
+            setEditingTx(null);
+            setModalOpen(true);
+          }}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        />
+
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-7xl w-full mx-auto">
+          {bannerError && (
+            <div
+              role="alert"
+              className="mb-6 px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start justify-between gap-4 text-xs text-rose-800"
+            >
+              <div className="space-y-1.5">
+                <p className="leading-relaxed">{bannerError.message}</p>
+                {(bannerError.switchToLocalhostUrl || bannerError.consoleSettingsUrl) && (
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                    {bannerError.switchToLocalhostUrl && (
+                      <a
+                        href={bannerError.switchToLocalhostUrl}
+                        className="font-semibold text-rose-900 underline hover:text-rose-950"
+                      >
+                        切换到 {bannerError.switchToLocalhostUrl}
+                      </a>
+                    )}
+                    {bannerError.consoleSettingsUrl && (
+                      <a
+                        href={bannerError.consoleSettingsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-semibold text-rose-900 underline hover:text-rose-950"
+                      >
+                        打开 Firebase 授权域名设置
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setBannerError(null)}
+                className="font-medium text-rose-900 underline shrink-0"
+              >
+                关闭
+              </button>
+            </div>
+          )}
+
+          {activeTab === 'overview' && (
+            <OverviewView
+              transactions={transactions}
+              budgets={budgets}
+              selectedMonth={selectedMonth}
+              onEdit={(tx) => {
+                setEditingTx(tx);
+                setModalOpen(true);
+              }}
+              onDelete={handleDeleteTransaction}
+              onQuickAiSubmit={(text) => executeAiBookkeeping(text, false)}
+              onOpenAiTab={() => setActiveTab('ai')}
+              onOpenNewModal={() => {
+                setEditingTx(null);
+                setModalOpen(true);
+              }}
+            />
+          )}
+
+          {activeTab === 'ai' && (
+            <AiAssistantView
+              messages={chatMessages}
+              loading={aiLoading}
+              onSendMessage={handleSendChatMessage}
+            />
+          )}
+
+          {activeTab === 'budgets' && (
+            <BudgetsView
+              transactions={transactions}
+              budgets={budgets}
+              selectedMonth={selectedMonth}
+              onSaveBudget={handleSaveBudget}
+            />
+          )}
+
+          {activeTab === 'mcp' && (
+            <McpApiView
+              apiKeys={apiKeys}
+              activeTestToken={sandboxToken}
+              onCreateKey={handleCreateApiKey}
+              onRevokeKey={handleRevokeApiKey}
+              onAfterExternalMutation={pullInboundMutations}
+            />
+          )}
+        </main>
+      </div>
+
+      <TransactionModal
+        open={modalOpen}
+        editing={editingTx}
+        onClose={() => {
+          setModalOpen(false);
+          setEditingTx(null);
+        }}
+        onSubmit={handleSaveTransaction}
+      />
+    </div>
+  );
+}

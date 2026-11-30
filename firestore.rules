@@ -1,0 +1,256 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net — default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCurrency(val) {
+      return val is string && val in ['CNY', 'USD', 'EUR', 'JPY', 'HKD'];
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'displayName', 'email', 'currency', 'monthlyBudget', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'displayName', 'email', 'currency', 'monthlyBudget', 'createdAt', 'updatedAt'
+      ])
+      && data.uid is string
+      && data.uid == request.auth.uid
+      && data.uid == userId
+      && isValidId(data.uid)
+      && data.displayName is string
+      && data.displayName.size() <= 100
+      && data.email is string
+      && data.email.size() >= 3
+      && data.email.size() <= 254
+      && isValidCurrency(data.currency)
+      && (data.monthlyBudget is int || data.monthlyBudget is float)
+      && data.monthlyBudget >= 0
+      && data.monthlyBudget <= 100000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll([
+        'userId', 'type', 'amount', 'currency', 'category', 'merchant',
+        'note', 'paymentMethod', 'occurredOn', 'source', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'type', 'amount', 'currency', 'category', 'merchant',
+        'note', 'paymentMethod', 'occurredOn', 'source', 'createdAt', 'updatedAt'
+      ])
+      && data.userId is string
+      && data.userId == request.auth.uid
+      && isValidId(data.userId)
+      && data.type is string
+      && data.type in ['expense', 'income']
+      && (data.amount is int || data.amount is float)
+      && data.amount > 0
+      && data.amount <= 100000000
+      && isValidCurrency(data.currency)
+      && data.category is string
+      && data.category.size() >= 1
+      && data.category.size() <= 32
+      && data.merchant is string
+      && data.merchant.size() <= 80
+      && data.note is string
+      && data.note.size() <= 240
+      && data.paymentMethod is string
+      && data.paymentMethod.size() >= 1
+      && data.paymentMethod.size() <= 32
+      && data.occurredOn is string
+      && data.occurredOn.size() == 10
+      && data.occurredOn.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      && data.source is string
+      && data.source in ['manual', 'ai', 'mcp', 'api']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidCategoryBudget(data) {
+      return data.keys().hasAll([
+        'userId', 'category', 'monthlyLimit', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'category', 'monthlyLimit', 'createdAt', 'updatedAt'
+      ])
+      && data.userId is string
+      && data.userId == request.auth.uid
+      && isValidId(data.userId)
+      && data.category is string
+      && data.category.size() >= 1
+      && data.category.size() <= 32
+      && (data.monthlyLimit is int || data.monthlyLimit is float)
+      && data.monthlyLimit > 0
+      && data.monthlyLimit <= 100000000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidApiKeyRecord(data) {
+      return data.keys().hasAll([
+        'userId', 'label', 'keyPrefix', 'keyHash', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'label', 'keyPrefix', 'keyHash', 'status', 'createdAt', 'updatedAt'
+      ])
+      && data.userId is string
+      && data.userId == request.auth.uid
+      && isValidId(data.userId)
+      && data.label is string
+      && data.label.size() >= 1
+      && data.label.size() <= 60
+      && data.keyPrefix is string
+      && data.keyPrefix.size() >= 1
+      && data.keyPrefix.size() <= 20
+      && data.keyHash is string
+      && data.keyHash.size() == 64
+      && data.keyHash.matches('^[a-f0-9]{64}$')
+      && data.status is string
+      && data.status in ['active', 'revoked']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (PII strictly owner-only, list denied)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedEmail()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'currency', 'monthlyBudget', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 2. Transactions
+    match /transactions/{transactionId} {
+      allow get: if isSignedIn()
+        && isValidId(transactionId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedEmail()
+        && isValidId(transactionId)
+        && isValidTransaction(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(transactionId)
+        && isValidTransaction(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'amount', 'currency', 'category', 'merchant',
+            'note', 'paymentMethod', 'occurredOn', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedEmail()
+        && isValidId(transactionId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 3. Category Budgets
+    match /budgets/{budgetId} {
+      allow get: if isSignedIn()
+        && isValidId(budgetId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedEmail()
+        && isValidId(budgetId)
+        && isValidCategoryBudget(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(budgetId)
+        && isValidCategoryBudget(incoming())
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().category == existing().category
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthlyLimit', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedEmail()
+        && isValidId(budgetId)
+        && existing().userId == request.auth.uid;
+    }
+
+    // 4. API Keys (Terminal state lock: once revoked, cannot be updated)
+    match /apiKeys/{keyId} {
+      allow get: if isSignedIn()
+        && isValidId(keyId)
+        && existing().userId == request.auth.uid;
+      allow list: if isSignedIn()
+        && existing().userId == request.auth.uid;
+      allow create: if isVerifiedEmail()
+        && isValidId(keyId)
+        && isValidApiKeyRecord(incoming())
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedEmail()
+        && isValidId(keyId)
+        && isValidApiKeyRecord(incoming())
+        && existing().userId == request.auth.uid
+        && existing().status == 'active'
+        && incoming().userId == existing().userId
+        && incoming().keyPrefix == existing().keyPrefix
+        && incoming().keyHash == existing().keyHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (incoming().status == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']))
+        );
+      allow delete: if isVerifiedEmail()
+        && isValidId(keyId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}
