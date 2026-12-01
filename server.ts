@@ -24,6 +24,7 @@ import {
 } from './src/server/geminiAgent';
 import { handleMcpRequest, MCP_PROTOCOL_VERSION, MCP_TOOLS } from './src/server/mcpHandler';
 import { buildOpenApiSpec, renderDocsHtml } from './src/server/openapiSpec';
+import { sandboxGuard } from './src/server/sandboxGuard';
 import { serverStore } from './src/server/store';
 
 dotenv.config();
@@ -153,7 +154,17 @@ async function startServer() {
   });
 
   // --- Ephemeral Sandbox Session (for preview / unauthenticated interactive playground) ---
-  app.post('/api/sandbox/session', (_req, res) => {
+  app.post('/api/sandbox/session', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const sessionCheck = sandboxGuard.checkSessionCreation(clientIp);
+    if (!sessionCheck.ok) {
+      if (sessionCheck.retryAfterSec) {
+        res.setHeader('Retry-After', String(sessionCheck.retryAfterSec));
+      }
+      res.status(sessionCheck.status).json({ error: sessionCheck.message });
+      return;
+    }
+
     const workspaceId = `sandbox_${crypto.randomBytes(8).toString('hex')}`;
     serverStore.ensureWorkspace(workspaceId, true);
     const { record, rawKey } = serverStore.createApiKey(
@@ -445,6 +456,14 @@ async function startServer() {
   app.post('/api/ai/test', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
     try {
       const workspaceId = req.workspaceId!;
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const guard = sandboxGuard.checkAiAccess(workspaceId, clientIp, {
+        disableSandboxAi: process.env.DISABLE_SANDBOX_AI === 'true',
+      });
+      if (!guard.ok) {
+        res.status(guard.status).json({ ok: false, message: guard.message });
+        return;
+      }
       const current = serverStore.getAiSettings(workspaceId);
       const result = await testAiConnectivity(current);
       res.status(result.ok ? 200 : 502).json(result);
@@ -460,6 +479,14 @@ async function startServer() {
   app.post('/api/ai/transcribe', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
     try {
       const workspaceId = req.workspaceId!;
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const guard = sandboxGuard.checkAiAccess(workspaceId, clientIp, {
+        disableSandboxAi: process.env.DISABLE_SANDBOX_AI === 'true',
+      });
+      if (!guard.ok) {
+        res.status(guard.status).json({ error: guard.message });
+        return;
+      }
       const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
       const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
       if (!audioBase64 || !mimeType) {
@@ -471,7 +498,7 @@ async function startServer() {
       res.json(result);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : '语音转写服务暂时不可用，请稍后重试。';
-      console.error('AI transcribe error:', error);
+      console.error('AI transcribe error:', msg);
       res.status(500).json({ error: msg });
     }
   });
@@ -480,6 +507,14 @@ async function startServer() {
   app.post('/api/ai/bookkeep', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
     try {
       const workspaceId = req.workspaceId!;
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const guard = sandboxGuard.checkAiAccess(workspaceId, clientIp, {
+        disableSandboxAi: process.env.DISABLE_SANDBOX_AI === 'true',
+      });
+      if (!guard.ok) {
+        res.status(guard.status).json({ error: guard.message });
+        return;
+      }
       const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
       const rawImage = req.body?.image as Partial<AiImageAttachment> | undefined;
       const hasImage =
@@ -529,7 +564,7 @@ async function startServer() {
       res.json(result);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'AI 记账服务暂时不可用，请稍后重试。';
-      console.error('AI bookkeep error:', error);
+      console.error('AI bookkeep error:', msg);
       res.status(500).json({ error: msg });
     }
   });
@@ -567,9 +602,13 @@ async function startServer() {
     res.status(500).json({ error: '服务端处理请求时发生错误，请稍后重试。' });
   });
 
-  const PORT = 3000;
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`简账 LedgerMCP server running on http://localhost:${PORT} (bound to 0.0.0.0:${PORT})`);
+  const PORT = Number(process.env.PORT) || 3000;
+  const HOST =
+    process.env.HOST?.trim() ||
+    (process.env.K_SERVICE ? '0.0.0.0' : '127.0.0.1');
+  const server = app.listen(PORT, HOST, () => {
+    const displayHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
+    console.log(`简账 LedgerMCP server running on http://${displayHost}:${PORT} (bound to ${HOST}:${PORT})`);
   });
   // Align keep-alive timeouts with Cloud Run proxy to avoid premature connection resets
   server.keepAliveTimeout = 65_000;
