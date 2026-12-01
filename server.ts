@@ -32,6 +32,9 @@ function extractBearerOrApiKey(req: Request): string | null {
   if (typeof apiKeyHeader === 'string' && apiKeyHeader.trim()) {
     return apiKeyHeader.trim();
   }
+  if (typeof req.query.api_key === 'string' && req.query.api_key.trim()) {
+    return req.query.api_key.trim();
+  }
   return null;
 }
 
@@ -114,6 +117,21 @@ async function startServer() {
 
   app.get('/docs', (req, res) => {
     res.type('html').send(renderDocsHtml(getBaseUrl(req)));
+  });
+
+  app.use('/mcp', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, Accept',
+    );
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
   });
 
   app.get('/mcp', (req, res) => {
