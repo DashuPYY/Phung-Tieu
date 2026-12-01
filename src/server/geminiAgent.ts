@@ -3,24 +3,39 @@ import {
   FunctionDeclaration,
   GoogleGenAI,
   Part,
+  ThinkingLevel,
   Type,
 } from '@google/genai';
+import {
+  ALLOWED_AUDIO_MIME_TYPES,
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_AUDIO_BYTES,
+  MAX_IMAGE_BYTES,
+  validateExternalAiBaseUrl,
+} from '../shared/aiSettingsLogic';
 import { getTodayDateString } from '../shared/ledgerLogic';
 import {
+  AiEnvStatus,
+  AiImageAttachment,
+  AiThinkingPreset,
   AiToolTrace,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   PAYMENT_METHODS,
   Transaction,
+  WorkspaceAiSettings,
 } from '../shared/types';
 import { LedgerServerStore } from './store';
+
+const BUILTIN_CHAT_MODEL = 'gemini-4-hydrogen';
+const BUILTIN_STT_MODEL = 'gemini-3.5-transcribe';
 
 let cachedAi: GoogleGenAI | null = null;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('服务端未配置 GEMINI_API_KEY，请在 Settings > Secrets 中配置后再使用 AI 记账功能。');
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error('服务端未配置 GEMINI_API_KEY，请在 Settings > Secrets 中配置后再使用内置 AI 通道。');
   }
   if (!cachedAi) {
     cachedAi = new GoogleGenAI({
@@ -35,11 +50,40 @@ function getGeminiClient(): GoogleGenAI {
   return cachedAi;
 }
 
+function mapThinkingLevel(preset: AiThinkingPreset): ThinkingLevel {
+  if (preset === 'LOW') return ThinkingLevel.LOW;
+  if (preset === 'HIGH') return ThinkingLevel.HIGH;
+  return ThinkingLevel.MEDIUM;
+}
+
+export function getAiEnvStatus(): AiEnvStatus {
+  const geminiKey = (process.env.GEMINI_API_KEY ?? '').trim();
+  const allowLocalEndpoint = process.env.ALLOW_LOCAL_AI_ENDPOINT === 'true';
+  const baseUrlCheck = validateExternalAiBaseUrl(
+    process.env.OPENAI_COMPAT_BASE_URL,
+    allowLocalEndpoint,
+  );
+  const openaiKey = (process.env.OPENAI_COMPAT_API_KEY ?? '').trim();
+
+  return {
+    geminiConfigured: geminiKey.length > 0 && geminiKey !== 'MY_GEMINI_API_KEY',
+    openaiBaseUrlConfigured: baseUrlCheck.ok,
+    openaiBaseUrlHost: baseUrlCheck.ok ? baseUrlCheck.host : null,
+    openaiApiKeyConfigured: openaiKey.length > 0,
+    allowLocalEndpoint,
+    builtinChatModel: BUILTIN_CHAT_MODEL,
+    builtinSttModel: BUILTIN_STT_MODEL,
+    envOpenaiChatModel: process.env.OPENAI_COMPAT_CHAT_MODEL?.trim() || null,
+    envOpenaiVisionModel: process.env.OPENAI_COMPAT_VISION_MODEL?.trim() || null,
+    envOpenaiSttModel: process.env.OPENAI_COMPAT_STT_MODEL?.trim() || null,
+  };
+}
+
 const BOOKKEEPING_TOOLS: FunctionDeclaration[] = [
   {
     name: 'record_transaction',
     description:
-      '记录一笔支出或收入账单到数据库。若用户输入包含多笔消费或收入，请分别多次调用此函数。',
+      '记录一笔支出或收入账单到数据库。若用户输入或图片包含多笔消费或收入，请分别多次调用此函数。',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -71,7 +115,7 @@ const BOOKKEEPING_TOOLS: FunctionDeclaration[] = [
         },
         paymentMethod: {
           type: Type.STRING,
-          description: `支付方式，例如 ${PAYMENT_METHODS.join('、')}。未提及时默认微信支付。`,
+          description: `支付方式，例如 ${PAYMENT_METHODS.join('、')}。未提及时使用默认支付方式。`,
         },
         occurredOn: {
           type: Type.STRING,
@@ -140,32 +184,201 @@ const BOOKKEEPING_TOOLS: FunctionDeclaration[] = [
   },
 ];
 
+const OPENAI_BOOKKEEPING_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'record_transaction',
+      description:
+        '记录一笔支出或收入账单到数据库。若用户输入或图片包含多笔消费或收入，请分别多次调用此函数。',
+      parameters: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['expense', 'income'] },
+          amount: { type: 'number' },
+          currency: { type: 'string', enum: ['CNY', 'USD', 'EUR', 'JPY', 'HKD'] },
+          category: { type: 'string' },
+          merchant: { type: 'string' },
+          note: { type: 'string' },
+          paymentMethod: { type: 'string' },
+          occurredOn: { type: 'string', description: 'YYYY-MM-DD' },
+        },
+        required: ['type', 'amount', 'category', 'occurredOn'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_transactions',
+      description: '查询用户账单记录，用于核对或查找账单 ID。',
+      parameters: {
+        type: 'object',
+        properties: {
+          month: { type: 'string' },
+          type: { type: 'string', enum: ['all', 'expense', 'income'] },
+          category: { type: 'string' },
+          search: { type: 'string' },
+          limit: { type: 'integer' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_financial_summary',
+      description: '汇总统计指定月份（或 all）的收支、结余与分类排行。',
+      parameters: {
+        type: 'object',
+        properties: {
+          month: { type: 'string' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_transaction',
+      description: '根据账单 ID 删除一条账单记录。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+        },
+        required: ['id'],
+      },
+    },
+  },
+];
+
+function buildSystemInstruction(todayDate: string, settings: WorkspaceAiSettings): string {
+  const lines = [
+    '你是「简账 LedgerMCP」的专业智能记账助手。',
+    `当前日期是 ${todayDate}（格式 YYYY-MM-DD）。`,
+    '你的核心职责是通过函数调用（tools）帮用户准确记录账单、识别小票/支付截图、查询账单、分析月度收支或删除误记账单。',
+    '规则：',
+    '1. 如果用户描述了消费或收入，或上传了购物小票、微信/支付宝支付截图、消费账单列表（即使包含多笔），必须调用 record_transaction 逐笔入账，切勿只口头答应而不调用工具。',
+    `2. 支出分类优先从 [${EXPENSE_CATEGORIES.join('、')}] 中选择；收入分类优先从 [${INCOME_CATEGORIES.join('、')}] 中选择。`,
+    `3. 当用户或图片未明确说明支付方式时，默认使用「${settings.defaultPaymentMethod || '微信支付'}」。`,
+    '4. 当用户说「昨天」「前天」「上周五」等相对日期时，基于当前日期准确推算为 YYYY-MM-DD；如图片中未显示年份，结合当前年份合理推断。',
+    '5. 识别购物小票时，优先按实付总金额（含优惠后实付）记一笔并在备注中概括核心商品；若截图中明确为多笔独立支付流水（如账单列表页），则逐笔调用 record_transaction 分别入账。',
+    '6. 回复简洁温润、条理清晰，列出每笔入账金额、分类、商户、支付方式和日期，不要输出冗余套话。',
+  ];
+  if (settings.customInstruction.trim()) {
+    lines.push(`7. 用户自定义记账规则：${settings.customInstruction.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+function executeBookkeepingToolCall(
+  store: LedgerServerStore,
+  workspaceId: string,
+  name: string,
+  args: Record<string, unknown>,
+  todayDate: string,
+  defaultPaymentMethod: string,
+  added: Transaction[],
+  deletedIds: string[],
+  toolTraces: AiToolTrace[],
+): Record<string, unknown> {
+  let toolResult: Record<string, unknown> = {};
+
+  if (name === 'record_transaction') {
+    const outcome = store.recordTransaction(
+      workspaceId,
+      {
+        type: args.type as 'expense' | 'income',
+        amount: Number(args.amount),
+        currency: (args.currency as 'CNY' | 'USD' | 'EUR' | 'JPY' | 'HKD') || 'CNY',
+        category: String(args.category ?? ''),
+        merchant: args.merchant ? String(args.merchant) : '',
+        note: args.note ? String(args.note) : '',
+        paymentMethod: args.paymentMethod ? String(args.paymentMethod) : defaultPaymentMethod,
+        occurredOn: args.occurredOn ? String(args.occurredOn) : todayDate,
+        source: 'ai',
+      },
+      false,
+    );
+
+    if (outcome.ok) {
+      added.push(outcome.transaction);
+      toolResult = { ok: true, transaction: outcome.transaction };
+    } else {
+      toolResult = { ok: false, errors: outcome.errors };
+    }
+  } else if (name === 'list_transactions') {
+    const txs = store.listTransactions(workspaceId, {
+      month: typeof args.month === 'string' ? args.month : 'all',
+      type: args.type === 'expense' || args.type === 'income' ? args.type : 'all',
+      category: typeof args.category === 'string' ? args.category : 'all',
+      search: typeof args.search === 'string' ? args.search : '',
+      limit: typeof args.limit === 'number' ? args.limit : 20,
+    });
+    toolResult = { count: txs.length, transactions: txs };
+  } else if (name === 'get_financial_summary') {
+    toolResult = store.getSummary(
+      workspaceId,
+      typeof args.month === 'string' ? args.month : undefined,
+    );
+  } else if (name === 'delete_transaction') {
+    const txId = typeof args.id === 'string' ? args.id.trim() : '';
+    const outcome = store.deleteTransaction(workspaceId, txId, false);
+    if (outcome.ok) {
+      deletedIds.push(outcome.deletedId);
+      toolResult = { ok: true, deletedId: outcome.deletedId };
+    } else {
+      toolResult = { ok: false, error: outcome.error };
+    }
+  } else {
+    toolResult = { ok: false, error: `未知工具：${name}` };
+  }
+
+  toolTraces.push({
+    toolName: name || 'unknown',
+    args,
+    result: toolResult,
+  });
+
+  return toolResult;
+}
+
 export interface BookkeepTurnResult {
   reply: string;
   toolTraces: AiToolTrace[];
   added: Transaction[];
   deletedIds: string[];
+  providerLabel: string;
 }
 
-export async function runAiBookkeepingTurn(
+function validateImageAttachment(image?: AiImageAttachment): AiImageAttachment | undefined {
+  if (!image) return undefined;
+  if (!ALLOWED_IMAGE_MIME_TYPES.has(image.mimeType)) {
+    throw new Error('不支持的图片格式，请上传 JPG、PNG、WebP 或 HEIC 图片。');
+  }
+  const cleanBase64 = image.dataBase64.replace(/^data:[^;]+;base64,/, '').trim();
+  const decodedBytes = Buffer.byteLength(cleanBase64, 'base64');
+  if (decodedBytes === 0 || decodedBytes > MAX_IMAGE_BYTES) {
+    throw new Error('图片体积超过 6 MB 上限或内容为空，请压缩后重试。');
+  }
+  return {
+    mimeType: image.mimeType,
+    dataBase64: cleanBase64,
+  };
+}
+
+async function runGeminiBookkeepingTurn(
   store: LedgerServerStore,
   workspaceId: string,
+  settings: WorkspaceAiSettings,
   userMessage: string,
-  history: { role: 'user' | 'assistant'; content: string }[] = [],
-  todayDate: string = getTodayDateString(),
+  history: { role: 'user' | 'assistant'; content: string }[],
+  todayDate: string,
+  image?: AiImageAttachment,
 ): Promise<BookkeepTurnResult> {
   const ai = getGeminiClient();
-
-  const systemInstruction = [
-    '你是「简账 LedgerMCP」的专业智能记账助手。',
-    `当前日期是 ${todayDate}（格式 YYYY-MM-DD）。`,
-    '你的核心职责是通过函数调用（tools）帮用户准确记录账单、查询账单、分析月度收支或删除误记账单。',
-    '规则：',
-    '1. 如果用户描述了消费或收入（即使一句中包含多笔），必须调用 record_transaction 逐笔入账，切勿只口头答应而不调用工具。',
-    `2. 支出分类优先从 [${EXPENSE_CATEGORIES.join('、')}] 中选择；收入分类优先从 [${INCOME_CATEGORIES.join('、')}] 中选择。`,
-    '3. 当用户说「昨天」「前天」「上周五」等相对日期时，基于当前日期准确推算为 YYYY-MM-DD。',
-    '4. 回复简洁专业、清晰列出每笔入账金额、分类、支付方式和日期，不要输出冗余套话。',
-  ].join('\n');
+  const systemInstruction = buildSystemInstruction(todayDate, settings);
 
   const contents: Content[] = [];
   for (const item of history.slice(-8)) {
@@ -174,21 +387,31 @@ export async function runAiBookkeepingTurn(
       parts: [{ text: item.content }],
     });
   }
-  contents.push({
-    role: 'user',
-    parts: [{ text: userMessage }],
-  });
+
+  const userParts: Part[] = [];
+  if (image) {
+    userParts.push({
+      inlineData: {
+        mimeType: image.mimeType,
+        data: image.dataBase64,
+      },
+    });
+  }
+  userParts.push({ text: userMessage });
+  contents.push({ role: 'user', parts: userParts });
 
   const toolTraces: AiToolTrace[] = [];
   const added: Transaction[] = [];
   const deletedIds: string[] = [];
+  const providerLabel = `内置多模态 · ${BUILTIN_CHAT_MODEL}`;
 
   for (let step = 0; step < 5; step += 1) {
     const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+      model: BUILTIN_CHAT_MODEL,
       contents,
       config: {
         systemInstruction,
+        thinkingConfig: { thinkingLevel: mapThinkingLevel(settings.geminiThinkingLevel) },
         tools: [{ functionDeclarations: BOOKKEEPING_TOOLS }],
       },
     });
@@ -202,6 +425,7 @@ export async function runAiBookkeepingTurn(
         toolTraces,
         added,
         deletedIds,
+        providerLabel,
       };
     }
 
@@ -210,67 +434,19 @@ export async function runAiBookkeepingTurn(
     }
 
     const responseParts: Part[] = [];
-
     for (const call of functionCalls) {
       const args = (call.args ?? {}) as Record<string, unknown>;
-      let toolResult: Record<string, unknown> = {};
-
-      if (call.name === 'record_transaction') {
-        const outcome = store.recordTransaction(
-          workspaceId,
-          {
-            type: args.type as 'expense' | 'income',
-            amount: Number(args.amount),
-            currency: (args.currency as 'CNY' | 'USD' | 'EUR' | 'JPY' | 'HKD') || 'CNY',
-            category: String(args.category ?? ''),
-            merchant: args.merchant ? String(args.merchant) : '',
-            note: args.note ? String(args.note) : '',
-            paymentMethod: args.paymentMethod ? String(args.paymentMethod) : '微信支付',
-            occurredOn: args.occurredOn ? String(args.occurredOn) : todayDate,
-            source: 'ai',
-          },
-          false, // Frontend receives `added` directly in HTTP response
-        );
-
-        if (outcome.ok) {
-          added.push(outcome.transaction);
-          toolResult = { ok: true, transaction: outcome.transaction };
-        } else {
-          toolResult = { ok: false, errors: outcome.errors };
-        }
-      } else if (call.name === 'list_transactions') {
-        const txs = store.listTransactions(workspaceId, {
-          month: typeof args.month === 'string' ? args.month : 'all',
-          type:
-            args.type === 'expense' || args.type === 'income' ? args.type : 'all',
-          category: typeof args.category === 'string' ? args.category : 'all',
-          search: typeof args.search === 'string' ? args.search : '',
-          limit: typeof args.limit === 'number' ? args.limit : 20,
-        });
-        toolResult = { count: txs.length, transactions: txs };
-      } else if (call.name === 'get_financial_summary') {
-        toolResult = store.getSummary(
-          workspaceId,
-          typeof args.month === 'string' ? args.month : undefined,
-        );
-      } else if (call.name === 'delete_transaction') {
-        const txId = typeof args.id === 'string' ? args.id.trim() : '';
-        const outcome = store.deleteTransaction(workspaceId, txId, false);
-        if (outcome.ok) {
-          deletedIds.push(outcome.deletedId);
-          toolResult = { ok: true, deletedId: outcome.deletedId };
-        } else {
-          toolResult = { ok: false, error: outcome.error };
-        }
-      } else {
-        toolResult = { ok: false, error: `未知工具：${call.name}` };
-      }
-
-      toolTraces.push({
-        toolName: call.name ?? 'unknown',
+      const toolResult = executeBookkeepingToolCall(
+        store,
+        workspaceId,
+        call.name ?? 'unknown',
         args,
-        result: toolResult,
-      });
+        todayDate,
+        settings.defaultPaymentMethod,
+        added,
+        deletedIds,
+        toolTraces,
+      );
 
       responseParts.push({
         functionResponse: {
@@ -295,5 +471,382 @@ export async function runAiBookkeepingTurn(
     toolTraces,
     added,
     deletedIds,
+    providerLabel,
+  };
+}
+
+interface OpenAiToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+interface OpenAiChatResponse {
+  choices?: {
+    message?: {
+      role?: string;
+      content?: string | null;
+      tool_calls?: OpenAiToolCall[];
+    };
+  }[];
+  error?: { message?: string };
+}
+
+async function runOpenAiCompatibleBookkeepingTurn(
+  store: LedgerServerStore,
+  workspaceId: string,
+  settings: WorkspaceAiSettings,
+  userMessage: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  todayDate: string,
+  image?: AiImageAttachment,
+): Promise<BookkeepTurnResult> {
+  const allowLocal = process.env.ALLOW_LOCAL_AI_ENDPOINT === 'true';
+  const urlCheck = validateExternalAiBaseUrl(process.env.OPENAI_COMPAT_BASE_URL, allowLocal);
+  if (!urlCheck.ok) {
+    throw new Error(urlCheck.error);
+  }
+
+  const apiKey = (process.env.OPENAI_COMPAT_API_KEY ?? '').trim();
+  const isLocal = urlCheck.host.startsWith('localhost') || urlCheck.host.startsWith('127.0.0.1');
+  if (!apiKey && !isLocal) {
+    throw new Error('服务端未配置 OPENAI_COMPAT_API_KEY，请在 .env 或 Settings > Secrets 中设置后重试。');
+  }
+
+  const model = image ? settings.openaiVisionModel : settings.openaiChatModel;
+  const systemInstruction = buildSystemInstruction(todayDate, settings);
+
+  const messages: Record<string, unknown>[] = [
+    { role: 'system', content: systemInstruction },
+    ...history.slice(-8).map((item) => ({
+      role: item.role,
+      content: item.content,
+    })),
+  ];
+
+  if (image) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: userMessage },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${image.mimeType};base64,${image.dataBase64}`,
+          },
+        },
+      ],
+    });
+  } else {
+    messages.push({ role: 'user', content: userMessage });
+  }
+
+  const toolTraces: AiToolTrace[] = [];
+  const added: Transaction[] = [];
+  const deletedIds: string[] = [];
+  const providerLabel = `外部接口 · ${model}`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  for (let step = 0; step < 5; step += 1) {
+    const res = await fetch(`${urlCheck.normalizedUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: OPENAI_BOOKKEEPING_TOOLS,
+        tool_choice: 'auto',
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as OpenAiChatResponse;
+    if (!res.ok) {
+      const upstreamMsg = data.error?.message || `HTTP ${res.status}`;
+      throw new Error(`外部模型接口返回错误（${model}）：${upstreamMsg}`);
+    }
+
+    const assistantMsg = data.choices?.[0]?.message;
+    const toolCalls = assistantMsg?.tool_calls;
+
+    if (!toolCalls || toolCalls.length === 0) {
+      return {
+        reply: (assistantMsg?.content ?? '已完成处理。').trim(),
+        toolTraces,
+        added,
+        deletedIds,
+        providerLabel,
+      };
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: assistantMsg?.content ?? null,
+      tool_calls: toolCalls,
+    });
+
+    for (const call of toolCalls) {
+      let parsedArgs: Record<string, unknown> = {};
+      try {
+        parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
+      } catch {
+        parsedArgs = {};
+      }
+      const toolResult = executeBookkeepingToolCall(
+        store,
+        workspaceId,
+        call.function.name,
+        parsedArgs,
+        todayDate,
+        settings.defaultPaymentMethod,
+        added,
+        deletedIds,
+        toolTraces,
+      );
+      messages.push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: JSON.stringify(toolResult),
+      });
+    }
+  }
+
+  return {
+    reply:
+      added.length > 0
+        ? `已成功为你记录 ${added.length} 笔账单。`
+        : '已执行账单操作，请在账单总览中核对最新数据。',
+    toolTraces,
+    added,
+    deletedIds,
+    providerLabel,
+  };
+}
+
+export async function runAiBookkeepingTurn(
+  store: LedgerServerStore,
+  workspaceId: string,
+  userMessage: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  todayDate: string = getTodayDateString(),
+  image?: AiImageAttachment,
+): Promise<BookkeepTurnResult> {
+  const settings = store.getAiSettings(workspaceId);
+  const cleanImage = validateImageAttachment(image);
+
+  if (settings.provider === 'openai_compatible') {
+    return runOpenAiCompatibleBookkeepingTurn(
+      store,
+      workspaceId,
+      settings,
+      userMessage,
+      history,
+      todayDate,
+      cleanImage,
+    );
+  }
+
+  return runGeminiBookkeepingTurn(
+    store,
+    workspaceId,
+    settings,
+    userMessage,
+    history,
+    todayDate,
+    cleanImage,
+  );
+}
+
+export async function transcribeBookkeepingAudio(
+  settings: WorkspaceAiSettings,
+  rawBase64: string,
+  rawMimeType: string,
+): Promise<{ text: string; providerLabel: string }> {
+  const mimeType = rawMimeType.split(';')[0].trim().toLowerCase();
+  if (!ALLOWED_AUDIO_MIME_TYPES.has(mimeType)) {
+    throw new Error('不支持的音频格式，请使用 WebM、WAV、MP3、M4A 或 OGG 音频。');
+  }
+
+  const cleanBase64 = rawBase64.replace(/^data:[^;]+;base64,/, '').trim();
+  const audioBuffer = Buffer.from(cleanBase64, 'base64');
+  if (audioBuffer.length === 0 || audioBuffer.length > MAX_AUDIO_BYTES) {
+    throw new Error('音频体积超过 10 MB 上限或录音为空，请重新录制。');
+  }
+
+  const useExternalStt =
+    settings.provider === 'openai_compatible' && settings.sttStrategy === 'provider';
+
+  if (useExternalStt) {
+    const allowLocal = process.env.ALLOW_LOCAL_AI_ENDPOINT === 'true';
+    const urlCheck = validateExternalAiBaseUrl(process.env.OPENAI_COMPAT_BASE_URL, allowLocal);
+    if (!urlCheck.ok) {
+      throw new Error(urlCheck.error);
+    }
+    const apiKey = (process.env.OPENAI_COMPAT_API_KEY ?? '').trim();
+    const isLocal = urlCheck.host.startsWith('localhost') || urlCheck.host.startsWith('127.0.0.1');
+    if (!apiKey && !isLocal) {
+      throw new Error('服务端未配置 OPENAI_COMPAT_API_KEY，无法调用外部语音转写接口。');
+    }
+
+    const ext = mimeType.includes('wav')
+      ? 'wav'
+      : mimeType.includes('mpeg') || mimeType.includes('mp3')
+        ? 'mp3'
+        : mimeType.includes('mp4') || mimeType.includes('m4a')
+          ? 'm4a'
+          : mimeType.includes('ogg')
+            ? 'ogg'
+            : 'webm';
+
+    const form = new FormData();
+    form.append('file', new Blob([audioBuffer], { type: mimeType }), `voice.${ext}`);
+    form.append('model', settings.openaiSttModel);
+    form.append('language', 'zh');
+
+    const headers: Record<string, string> = {};
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const res = await fetch(`${urlCheck.normalizedUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers,
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      text?: string;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      throw new Error(
+        `外部语音接口返回错误：${data.error?.message || `HTTP ${res.status}`}`,
+      );
+    }
+    const text = (data.text ?? '').trim();
+    if (!text) {
+      throw new Error('未识别到有效语音内容，请靠近麦克风重试。');
+    }
+    return {
+      text,
+      providerLabel: `外部语音 · ${settings.openaiSttModel}`,
+    };
+  }
+
+  // Built-in Gemini Audio Transcription (`gemini-3.5-transcribe`)
+  const ai = getGeminiClient();
+  const response = await ai.models.generateContent({
+    model: BUILTIN_STT_MODEL,
+    contents: {
+      parts: [
+        {
+          inlineData: {
+            mimeType,
+            data: cleanBase64,
+          },
+        },
+        {
+          text: '请准确转写这段中文或中英混合的记账语音，完整保留金额数字、商户名称、支付方式和日期，只输出转写文本本身，不要添加前缀或解释。',
+        },
+      ],
+    },
+  });
+
+  const text = (response.text ?? '').trim();
+  if (!text) {
+    throw new Error('未识别到清晰语音内容，请重新录制。');
+  }
+
+  return {
+    text,
+    providerLabel: `内置语音 · ${BUILTIN_STT_MODEL}`,
+  };
+}
+
+export async function testAiConnectivity(settings: WorkspaceAiSettings): Promise<{
+  ok: boolean;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  message: string;
+}> {
+  const start = Date.now();
+  if (settings.provider === 'openai_compatible') {
+    const allowLocal = process.env.ALLOW_LOCAL_AI_ENDPOINT === 'true';
+    const urlCheck = validateExternalAiBaseUrl(process.env.OPENAI_COMPAT_BASE_URL, allowLocal);
+    if (!urlCheck.ok) {
+      return {
+        ok: false,
+        provider: 'openai_compatible',
+        model: settings.openaiChatModel,
+        latencyMs: Date.now() - start,
+        message: urlCheck.error,
+      };
+    }
+
+    const apiKey = (process.env.OPENAI_COMPAT_API_KEY ?? '').trim();
+    const isLocal = urlCheck.host.startsWith('localhost') || urlCheck.host.startsWith('127.0.0.1');
+    if (!apiKey && !isLocal) {
+      return {
+        ok: false,
+        provider: 'openai_compatible',
+        model: settings.openaiChatModel,
+        latencyMs: Date.now() - start,
+        message: '服务端未配置 OPENAI_COMPAT_API_KEY 环境变量。',
+      };
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const res = await fetch(`${urlCheck.normalizedUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: settings.openaiChatModel,
+        messages: [{ role: 'user', content: '请只回复 OK' }],
+        max_tokens: 8,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as OpenAiChatResponse;
+    if (!res.ok) {
+      return {
+        ok: false,
+        provider: 'openai_compatible',
+        model: settings.openaiChatModel,
+        latencyMs: Date.now() - start,
+        message: data.error?.message || `接口返回 HTTP ${res.status}`,
+      };
+    }
+    return {
+      ok: true,
+      provider: 'openai_compatible',
+      model: settings.openaiChatModel,
+      latencyMs: Date.now() - start,
+      message: `已成功连接外部接口（${urlCheck.host} · ${settings.openaiChatModel}）。`,
+    };
+  }
+
+  const ai = getGeminiClient();
+  const response = await ai.models.generateContent({
+    model: BUILTIN_CHAT_MODEL,
+    contents: '请只回复 OK',
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+  return {
+    ok: Boolean(response.text !== undefined),
+    provider: 'gemini',
+    model: BUILTIN_CHAT_MODEL,
+    latencyMs: Date.now() - start,
+    message: `内置多模态通道连接正常（${BUILTIN_CHAT_MODEL} + ${BUILTIN_STT_MODEL}）。`,
   };
 }

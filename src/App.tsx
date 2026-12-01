@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { AiAssistantView } from './components/AiAssistantView';
+import { AiSettingsView } from './components/AiSettingsView';
+import { BackupsView } from './components/BackupsView';
 import { BudgetsView } from './components/BudgetsView';
 import { McpApiView } from './components/McpApiView';
 import { OverviewView } from './components/OverviewView';
@@ -13,6 +15,7 @@ import {
   createFirestoreTransaction,
   deleteFirestoreTransaction,
   ensureUserProfile,
+  restoreFirestoreLedger,
   revokeFirestoreApiKey,
   saveFirestoreApiKey,
   subscribeUserApiKeys,
@@ -21,16 +24,25 @@ import {
   updateFirestoreTransaction,
   upsertFirestoreBudget,
 } from './lib/firestoreLedger';
+import { EncodedAudioFile } from './lib/mediaFiles';
+import { computeRestorePlan } from './shared/backupLogic';
 import { getCurrentMonthString, getTodayDateString } from './shared/ledgerLogic';
 import {
   AiChatMessage,
+  AiEnvStatus,
+  AiImageAttachment,
   AiToolTrace,
   ApiKeyMetadata,
+  BackupMetadata,
+  BackupPolicyInfo,
+  BackupSnapshot,
   CategoryBudget,
+  RestoreMode,
   SEED_BUDGETS,
   SEED_TRANSACTIONS,
   Transaction,
   TransactionInput,
+  WorkspaceAiSettings,
 } from './shared/types';
 
 export default function App() {
@@ -59,6 +71,16 @@ export default function App() {
   // AI chat state
   const [chatMessages, setChatMessages] = useState<AiChatMessage[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
+
+  // Backups state
+  const [backups, setBackups] = useState<BackupMetadata[]>([]);
+  const [backupPolicy, setBackupPolicy] = useState<BackupPolicyInfo | null>(null);
+  const [backupsLoading, setBackupsLoading] = useState(false);
+
+  // AI provider & multimodal model settings state
+  const [aiSettings, setAiSettings] = useState<WorkspaceAiSettings | null>(null);
+  const [aiEnvStatus, setAiEnvStatus] = useState<AiEnvStatus | null>(null);
+  const [aiSettingsLoading, setAiSettingsLoading] = useState(false);
 
   const transactionsRef = useRef<Transaction[]>(transactions);
   transactionsRef.current = transactions;
@@ -149,21 +171,85 @@ export default function App() {
     };
   }, [authReady, user]);
 
-  // Sync client ledger snapshot to server store so MCP/REST queries see latest records
+  const refreshBackups = useCallback(async () => {
+    const token = await getAuthToken();
+    if (!token) return;
+    setBackupsLoading(true);
+    try {
+      const res = await fetch('/api/backups', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        policy?: BackupPolicyInfo;
+        backups?: BackupMetadata[];
+      };
+      if (data.policy) setBackupPolicy(data.policy);
+      if (Array.isArray(data.backups)) setBackups(data.backups);
+    } catch {
+      // ignore transient network error
+    } finally {
+      setBackupsLoading(false);
+    }
+  }, [getAuthToken]);
+
+  const refreshAiSettings = useCallback(async () => {
+    const token = await getAuthToken();
+    if (!token) return;
+    setAiSettingsLoading(true);
+    try {
+      const res = await fetch('/api/ai/settings', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        settings?: WorkspaceAiSettings;
+        envStatus?: AiEnvStatus;
+      };
+      if (data.settings) setAiSettings(data.settings);
+      if (data.envStatus) setAiEnvStatus(data.envStatus);
+    } catch {
+      // ignore transient network error
+    } finally {
+      setAiSettingsLoading(false);
+    }
+  }, [getAuthToken]);
+
+  // Load backups when switching to Backups tab
+  useEffect(() => {
+    if (activeTab === 'backups') {
+      void refreshBackups();
+    }
+  }, [activeTab, refreshBackups]);
+
+  // Load AI settings once session is ready and when opening Settings tab
+  useEffect(() => {
+    if (authReady && (user || sandboxToken)) {
+      void refreshAiSettings();
+    }
+  }, [authReady, user, sandboxToken, activeTab, refreshAiSettings]);
+
+  // Sync client ledger snapshot (transactions + budgets) to server store for MCP/REST and boot auto-backup
   useEffect(() => {
     let active = true;
     (async () => {
       const token = await getAuthToken();
       if (!token || !active) return;
       try {
-        await fetch('/api/sync/snapshot', {
+        const res = await fetch('/api/sync/snapshot', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ transactions }),
+          body: JSON.stringify({ transactions, budgets }),
         });
+        if (res.ok && active) {
+          const data = (await res.json()) as { autoBackupCreated?: boolean };
+          if (data.autoBackupCreated) {
+            void refreshBackups();
+          }
+        }
       } catch {
         // ignore transient sync network hiccup
       }
@@ -171,7 +257,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [transactions, getAuthToken]);
+  }, [transactions, budgets, getAuthToken, refreshBackups]);
 
   // Pull inbound mutations written via external MCP / REST API clients into local / Firestore state
   const pullInboundMutations = useCallback(async () => {
@@ -330,11 +416,111 @@ export default function App() {
     }
   };
 
+  const activeProviderSummary = useMemo(() => {
+    if (!aiSettings || aiSettings.provider === 'gemini') {
+      return `内置多模态 · ${aiEnvStatus?.builtinChatModel ?? 'gemini-4-hydrogen'}`;
+    }
+    return `外部接口 · ${aiSettings.openaiChatModel}`;
+  }, [aiSettings, aiEnvStatus]);
+
+  // AI settings & multimodal audio handlers
+  const handleSaveAiSettings = async (
+    patch: Partial<WorkspaceAiSettings>,
+  ): Promise<WorkspaceAiSettings> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch('/api/ai/settings', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(patch),
+    });
+    const data = (await res.json()) as {
+      settings?: WorkspaceAiSettings;
+      envStatus?: AiEnvStatus;
+      error?: string;
+    };
+    if (!res.ok || !data.settings) {
+      throw new Error(data.error || '保存 AI 设置失败。');
+    }
+    setAiSettings(data.settings);
+    if (data.envStatus) setAiEnvStatus(data.envStatus);
+    return data.settings;
+  };
+
+  const handleTestAiConnectivity = async () => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch('/api/ai/test', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      provider?: string;
+      model?: string;
+      latencyMs?: number;
+      message?: string;
+      error?: string;
+    };
+    return {
+      ok: Boolean(data.ok),
+      provider: data.provider,
+      model: data.model,
+      latencyMs: data.latencyMs,
+      message: data.message || data.error || '连通性测试未返回详细信息。',
+    };
+  };
+
+  const handleTranscribeAudio = async (
+    audio: EncodedAudioFile,
+  ): Promise<{ text: string; providerLabel: string }> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch('/api/ai/transcribe', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        audioBase64: audio.audioBase64,
+        mimeType: audio.mimeType,
+      }),
+    });
+    const data = (await res.json()) as {
+      text?: string;
+      providerLabel?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.text) {
+      throw new Error(data.error || '语音转写失败，请重试。');
+    }
+    return {
+      text: data.text,
+      providerLabel: data.providerLabel || '语音转写',
+    };
+  };
+
   // AI Bookkeeping handler (used by both Overview quick bar and AI Assistant tab)
   const executeAiBookkeeping = async (
     text: string,
     includeHistory: boolean,
-  ): Promise<{ reply: string; toolTraces: AiToolTrace[]; addedCount: number }> => {
+    image?: AiImageAttachment,
+  ): Promise<{
+    reply: string;
+    toolTraces: AiToolTrace[];
+    addedCount: number;
+    providerLabel?: string;
+  }> => {
     const token = await getAuthToken();
     if (!token) {
       throw new Error('会话正在初始化，请稍后再试。');
@@ -348,6 +534,7 @@ export default function App() {
       },
       body: JSON.stringify({
         message: text,
+        image,
         todayDate: getTodayDateString(),
         transactions: transactionsRef.current,
         history: includeHistory
@@ -361,6 +548,7 @@ export default function App() {
       toolTraces?: AiToolTrace[];
       added?: Transaction[];
       deletedIds?: string[];
+      providerLabel?: string;
       error?: string;
     };
 
@@ -396,26 +584,37 @@ export default function App() {
       reply: data.reply || '已完成处理。',
       toolTraces: data.toolTraces ?? [],
       addedCount: added.length,
+      providerLabel: data.providerLabel,
     };
   };
 
-  const handleSendChatMessage = async (text: string) => {
+  const handleSendChatMessage = async (
+    text: string,
+    options?: {
+      image?: AiImageAttachment;
+      imagePreviewUrl?: string;
+      transcribedFromVoice?: boolean;
+    },
+  ) => {
     const userMsg: AiChatMessage = {
       id: `msg_u_${Date.now()}`,
       role: 'user',
       content: text,
       createdAt: new Date().toISOString(),
+      imagePreviewUrl: options?.imagePreviewUrl,
+      transcribedFromVoice: options?.transcribedFromVoice,
     };
     setChatMessages((prev) => [...prev, userMsg]);
     setAiLoading(true);
 
     try {
-      const result = await executeAiBookkeeping(text, true);
+      const result = await executeAiBookkeeping(text, true, options?.image);
       const assistantMsg: AiChatMessage = {
         id: `msg_a_${Date.now()}`,
         role: 'assistant',
         content: result.reply,
         toolTraces: result.toolTraces,
+        providerLabel: result.providerLabel,
         createdAt: new Date().toISOString(),
       };
       setChatMessages((prev) => [...prev, assistantMsg]);
@@ -487,8 +686,151 @@ export default function App() {
     }
   };
 
+  // Backup & Restore handlers
+  const handleCreateBackup = async (note: string): Promise<BackupMetadata> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch('/api/backups', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        trigger: 'manual',
+        note,
+        transactions,
+        budgets,
+      }),
+    });
+    const data = (await res.json()) as { backup?: BackupMetadata; error?: string };
+    if (!res.ok || !data.backup) {
+      throw new Error(data.error || '创建备份失败。');
+    }
+    setBackups((prev) => [data.backup!, ...prev]);
+    return data.backup;
+  };
+
+  const handleFetchBackupSnapshot = async (backupId: string): Promise<BackupSnapshot> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch(`/api/backups/${encodeURIComponent(backupId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = (await res.json()) as { backup?: BackupSnapshot; error?: string };
+    if (!res.ok || !data.backup) {
+      throw new Error(data.error || '获取备份内容失败。');
+    }
+    return data.backup;
+  };
+
+  const handleDeleteBackup = async (backupId: string): Promise<void> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch(`/api/backups/${encodeURIComponent(backupId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || '删除备份失败。');
+    }
+    setBackups((prev) => prev.filter((b) => b.id !== backupId));
+  };
+
+  const handleRestoreSnapshot = async (
+    snapshot: { transactions: Transaction[]; budgets: CategoryBudget[]; label: string },
+    mode: RestoreMode,
+  ) => {
+    const token = await getAuthToken();
+    // Always capture a pre-restore safety snapshot before mutating ledger data
+    if (token) {
+      await fetch('/api/backups', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          trigger: 'pre_restore',
+          note: `恢复前自动保护（目标：${snapshot.label}）`.slice(0, 120),
+          transactions,
+          budgets,
+        }),
+      }).catch(() => {
+        // continue if pre-restore backup fails only due to transient issue
+      });
+    }
+
+    const plan = computeRestorePlan(
+      transactions,
+      budgets,
+      snapshot.transactions,
+      snapshot.budgets,
+      mode,
+    );
+
+    if (user) {
+      await restoreFirestoreLedger(user.uid, plan);
+    } else {
+      const now = new Date().toISOString();
+      setTransactions((prev) => {
+        const deleteSet = new Set(plan.transactionIdsToDelete);
+        const updateMap = new Map(plan.transactionsToUpdate.map((t) => [t.id, t]));
+        const next = prev
+          .filter((t) => !deleteSet.has(t.id))
+          .map((t) => {
+            const replacement = updateMap.get(t.id);
+            return replacement ? { ...replacement, userId: 'sandbox', updatedAt: now } : t;
+          });
+        const added = plan.transactionsToCreate.map((t) => ({
+          ...t,
+          userId: 'sandbox',
+          updatedAt: now,
+        }));
+        return [...added, ...next];
+      });
+
+      setBudgets((prev) => {
+        const deleteSet = new Set(plan.budgetIdsToDelete);
+        const updateById = new Map(
+          plan.budgetsToUpdate.map((u) => [u.existingId, u.budget]),
+        );
+        const next = prev
+          .filter((b) => !deleteSet.has(b.id))
+          .map((b) => {
+            const replacement = updateById.get(b.id);
+            return replacement
+              ? { ...b, monthlyLimit: replacement.monthlyLimit, updatedAt: now }
+              : b;
+          });
+        const added = plan.budgetsToCreate.map((b) => ({
+          ...b,
+          userId: 'sandbox',
+          updatedAt: now,
+        }));
+        return [...next, ...added];
+      });
+    }
+
+    await refreshBackups();
+
+    return {
+      createdTx: plan.transactionsToCreate.length,
+      updatedTx: plan.transactionsToUpdate.length,
+      deletedTx: plan.transactionIdsToDelete.length,
+      createdBudgets: plan.budgetsToCreate.length,
+    };
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+    <div className="min-h-screen text-[#24211E] flex">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -516,7 +858,7 @@ export default function App() {
           {bannerError && (
             <div
               role="alert"
-              className="mb-6 px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start justify-between gap-4 text-xs text-rose-800"
+              className="mb-6 px-4 py-3 bg-[#FBF0ED] border border-[#ECCAC2] rounded-xl flex items-start justify-between gap-4 text-xs text-[#9C3F2C]"
             >
               <div className="space-y-1.5">
                 <p className="leading-relaxed">{bannerError.message}</p>
@@ -525,7 +867,7 @@ export default function App() {
                     {bannerError.switchToLocalhostUrl && (
                       <a
                         href={bannerError.switchToLocalhostUrl}
-                        className="font-semibold text-rose-900 underline hover:text-rose-950"
+                        className="font-semibold text-[#7E3122] underline hover:text-[#24211E]"
                       >
                         切换到 {bannerError.switchToLocalhostUrl}
                       </a>
@@ -535,7 +877,7 @@ export default function App() {
                         href={bannerError.consoleSettingsUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="font-semibold text-rose-900 underline hover:text-rose-950"
+                        className="font-semibold text-[#7E3122] underline hover:text-[#24211E]"
                       >
                         打开 Firebase 授权域名设置
                       </a>
@@ -546,7 +888,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setBannerError(null)}
-                className="font-medium text-rose-900 underline shrink-0"
+                className="font-medium text-[#7E3122] underline shrink-0"
               >
                 关闭
               </button>
@@ -558,13 +900,16 @@ export default function App() {
               transactions={transactions}
               budgets={budgets}
               selectedMonth={selectedMonth}
+              activeProviderSummary={activeProviderSummary}
               onEdit={(tx) => {
                 setEditingTx(tx);
                 setModalOpen(true);
               }}
               onDelete={handleDeleteTransaction}
-              onQuickAiSubmit={(text) => executeAiBookkeeping(text, false)}
+              onQuickAiSubmit={(text, image) => executeAiBookkeeping(text, false, image)}
+              onTranscribeAudio={handleTranscribeAudio}
               onOpenAiTab={() => setActiveTab('ai')}
+              onOpenSettingsTab={() => setActiveTab('settings')}
               onOpenNewModal={() => {
                 setEditingTx(null);
                 setModalOpen(true);
@@ -576,7 +921,10 @@ export default function App() {
             <AiAssistantView
               messages={chatMessages}
               loading={aiLoading}
+              activeProviderSummary={activeProviderSummary}
               onSendMessage={handleSendChatMessage}
+              onTranscribeAudio={handleTranscribeAudio}
+              onOpenSettingsTab={() => setActiveTab('settings')}
             />
           )}
 
@@ -593,9 +941,37 @@ export default function App() {
             <McpApiView
               apiKeys={apiKeys}
               activeTestToken={sandboxToken}
+              getPlaygroundToken={getAuthToken}
               onCreateKey={handleCreateApiKey}
               onRevokeKey={handleRevokeApiKey}
               onAfterExternalMutation={pullInboundMutations}
+            />
+          )}
+
+          {activeTab === 'backups' && (
+            <BackupsView
+              transactions={transactions}
+              budgets={budgets}
+              backups={backups}
+              policy={backupPolicy}
+              loading={backupsLoading}
+              isSignedIn={Boolean(user)}
+              onRefresh={refreshBackups}
+              onCreateBackup={handleCreateBackup}
+              onFetchBackupSnapshot={handleFetchBackupSnapshot}
+              onDeleteBackup={handleDeleteBackup}
+              onRestoreSnapshot={handleRestoreSnapshot}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <AiSettingsView
+              settings={aiSettings}
+              envStatus={aiEnvStatus}
+              loading={aiSettingsLoading}
+              onRefresh={refreshAiSettings}
+              onSaveSettings={handleSaveAiSettings}
+              onTestConnectivity={handleTestAiConnectivity}
             />
           )}
         </main>

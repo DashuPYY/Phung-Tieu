@@ -5,13 +5,23 @@ import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import {
   ALL_CATEGORIES,
+  AiImageAttachment,
+  CategoryBudget,
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   PAYMENT_METHODS,
   Transaction,
 } from './src/shared/types';
+import { validateAiSettingsPatch } from './src/shared/aiSettingsLogic';
+import { validateBackupPayload } from './src/shared/backupLogic';
+import { backupManager } from './src/server/backupManager';
 import { verifyFirebaseBearerToken } from './src/server/firebaseAdmin';
-import { runAiBookkeepingTurn } from './src/server/geminiAgent';
+import {
+  getAiEnvStatus,
+  runAiBookkeepingTurn,
+  testAiConnectivity,
+  transcribeBookkeepingAudio,
+} from './src/server/geminiAgent';
 import { handleMcpRequest, MCP_PROTOCOL_VERSION, MCP_TOOLS } from './src/server/mcpHandler';
 import { buildOpenApiSpec, renderDocsHtml } from './src/server/openapiSpec';
 import { serverStore } from './src/server/store';
@@ -31,9 +41,6 @@ function extractBearerOrApiKey(req: Request): string | null {
   const apiKeyHeader = req.headers['x-api-key'];
   if (typeof apiKeyHeader === 'string' && apiKeyHeader.trim()) {
     return apiKeyHeader.trim();
-  }
-  if (typeof req.query.api_key === 'string' && req.query.api_key.trim()) {
-    return req.query.api_key.trim();
   }
   return null;
 }
@@ -101,9 +108,24 @@ function getAllowedHosts(): string[] {
 }
 
 async function startServer() {
+  // Automatically snapshot all persisted workspaces on every server startup
+  const startupBackupResult = backupManager.createStartupBackups(
+    serverStore.getAllWorkspaceSnapshots(),
+  );
+  if (startupBackupResult.backedUpCount > 0) {
+    console.log(
+      `已执行启动自动备份：共保护 ${startupBackupResult.backedUpCount} 个工作区数据至 ./backups/`,
+    );
+  } else {
+    console.log('启动自动备份已就绪：检测到新数据同步后将自动保存至 ./backups/');
+  }
+
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  // Larger body parser strictly for multimodal image/audio AI routes (validated to 6MB/10MB raw binary)
+  app.use('/api/ai/bookkeep', express.json({ limit: '12mb' }));
+  app.use('/api/ai/transcribe', express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   // --- Health Check ---
   app.get('/health', (_req, res) => {
@@ -117,21 +139,6 @@ async function startServer() {
 
   app.get('/docs', (req, res) => {
     res.type('html').send(renderDocsHtml(getBaseUrl(req)));
-  });
-
-  app.use('/mcp', (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, Accept',
-    );
-    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
-      return;
-    }
-    next();
   });
 
   app.get('/mcp', (req, res) => {
@@ -308,11 +315,26 @@ async function startServer() {
 
   // --- Client <-> Server Ledger Bridge Sync Routes ---
   app.post('/api/sync/snapshot', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
     const transactions = Array.isArray(req.body?.transactions)
       ? (req.body.transactions as Transaction[])
       : [];
-    serverStore.syncWorkspaceSnapshot(req.workspaceId!, transactions);
-    res.json({ synced: transactions.length });
+    const budgets = Array.isArray(req.body?.budgets)
+      ? (req.body.budgets as CategoryBudget[])
+      : undefined;
+    serverStore.syncWorkspaceSnapshot(workspaceId, transactions, budgets);
+
+    // Ensure an automatic startup snapshot is created once per server boot when data arrives
+    const autoBackup = backupManager.ensureBootBackupForWorkspace(
+      workspaceId,
+      transactions,
+      budgets ?? serverStore.getWorkspaceBudgets(workspaceId),
+    );
+    res.json({
+      synced: transactions.length,
+      autoBackupCreated: autoBackup !== null,
+      autoBackupId: autoBackup?.id ?? null,
+    });
   });
 
   app.get('/api/sync/inbound', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
@@ -320,13 +342,160 @@ async function startServer() {
     res.json({ events });
   });
 
-  // --- Gemini AI Natural Language Bookkeeping Endpoint ---
+  // --- Backup & Restore Routes (scoped strictly to authenticated workspace) ---
+  app.get('/api/backups', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    res.json({
+      policy: backupManager.getPolicyInfo(),
+      backups: backupManager.listBackups(workspaceId),
+    });
+  });
+
+  app.post('/api/backups', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const trigger = body.trigger === 'pre_restore' ? 'pre_restore' : 'manual';
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : undefined;
+
+    let transactions: Transaction[];
+    let budgets: CategoryBudget[];
+
+    if (Array.isArray(body.transactions) || Array.isArray(body.budgets)) {
+      const validated = validateBackupPayload({
+        transactions: Array.isArray(body.transactions) ? body.transactions : [],
+        budgets: Array.isArray(body.budgets) ? body.budgets : [],
+      });
+      if (!validated.ok) {
+        // Allow pre_restore snapshot even if current workspace is empty, otherwise reject invalid payload
+        if (trigger === 'pre_restore') {
+          transactions = [];
+          budgets = [];
+        } else {
+          res.status(400).json({ error: validated.errors.join('；') || '当前没有可备份的数据。' });
+          return;
+        }
+      } else {
+        transactions = validated.transactions.map((t) => ({ ...t, userId: workspaceId }));
+        budgets = validated.budgets.map((b) => ({ ...b, userId: workspaceId }));
+      }
+    } else {
+      transactions = serverStore.listTransactions(workspaceId, { limit: 1000 });
+      budgets = serverStore.getWorkspaceBudgets(workspaceId);
+      if (transactions.length === 0 && budgets.length === 0 && trigger !== 'pre_restore') {
+        res.status(400).json({ error: '当前账本为空，暂无可备份的数据。' });
+        return;
+      }
+    }
+
+    const backup = backupManager.createBackup(workspaceId, {
+      transactions,
+      budgets,
+      trigger,
+      note,
+    });
+    res.status(201).json({ backup });
+  });
+
+  app.get('/api/backups/:id', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    const backupId = String(req.params.id || '');
+    const snapshot = backupManager.getBackup(workspaceId, backupId);
+    if (!snapshot) {
+      res.status(404).json({ error: '未找到指定备份快照。' });
+      return;
+    }
+    res.json({ backup: snapshot });
+  });
+
+  app.delete('/api/backups/:id', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    const backupId = String(req.params.id || '');
+    const deleted = backupManager.deleteBackup(workspaceId, backupId);
+    if (!deleted) {
+      res.status(404).json({ error: '未找到指定备份快照。' });
+      return;
+    }
+    res.json({ deleted: true, id: backupId });
+  });
+
+  // --- AI Provider & Model Settings Routes ---
+  app.get('/api/ai/settings', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    res.json({
+      settings: serverStore.getAiSettings(workspaceId),
+      envStatus: getAiEnvStatus(),
+    });
+  });
+
+  app.put('/api/ai/settings', resolveWorkspaceAuth, (req: AuthedRequest, res) => {
+    const workspaceId = req.workspaceId!;
+    const current = serverStore.getAiSettings(workspaceId);
+    const check = validateAiSettingsPatch(req.body, current);
+    if (!check.ok || !check.settings) {
+      res.status(400).json({ error: check.errors.join('；') });
+      return;
+    }
+    const saved = serverStore.saveAiSettings(workspaceId, check.settings);
+    res.json({
+      settings: saved,
+      envStatus: getAiEnvStatus(),
+    });
+  });
+
+  app.post('/api/ai/test', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
+    try {
+      const workspaceId = req.workspaceId!;
+      const current = serverStore.getAiSettings(workspaceId);
+      const result = await testAiConnectivity(current);
+      res.status(result.ok ? 200 : 502).json(result);
+    } catch (error: unknown) {
+      res.status(502).json({
+        ok: false,
+        message: error instanceof Error ? error.message : '模型连通性测试失败。',
+      });
+    }
+  });
+
+  // --- Multimodal Audio Transcription Endpoint ---
+  app.post('/api/ai/transcribe', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
+    try {
+      const workspaceId = req.workspaceId!;
+      const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+      const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+      if (!audioBase64 || !mimeType) {
+        res.status(400).json({ error: '缺少音频内容或音频格式信息。' });
+        return;
+      }
+      const settings = serverStore.getAiSettings(workspaceId);
+      const result = await transcribeBookkeepingAudio(settings, audioBase64, mimeType);
+      res.json(result);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : '语音转写服务暂时不可用，请稍后重试。';
+      console.error('AI transcribe error:', error);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // --- Multimodal AI Natural Language & Vision Bookkeeping Endpoint ---
   app.post('/api/ai/bookkeep', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
     try {
       const workspaceId = req.workspaceId!;
-      const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+      const rawImage = req.body?.image as Partial<AiImageAttachment> | undefined;
+      const hasImage =
+        Boolean(rawImage) &&
+        typeof rawImage?.mimeType === 'string' &&
+        typeof rawImage?.dataBase64 === 'string' &&
+        rawImage.dataBase64.length > 0;
+
+      const message =
+        rawMessage ||
+        (hasImage
+          ? '请识别这张小票或账单截图中的消费或收入信息，并调用记账工具准确入账。'
+          : '');
+
       if (!message || message.length > 2000) {
-        res.status(400).json({ error: '请输入 1-2000 字的记账或查询指令。' });
+        res.status(400).json({ error: '请输入 1-2000 字的记账指令，或上传一张小票/支付截图。' });
         return;
       }
 
@@ -342,12 +511,20 @@ async function startServer() {
           ? req.body.todayDate
           : undefined;
 
+      const imageAttachment: AiImageAttachment | undefined = hasImage
+        ? {
+            mimeType: rawImage!.mimeType as AiImageAttachment['mimeType'],
+            dataBase64: rawImage!.dataBase64!,
+          }
+        : undefined;
+
       const result = await runAiBookkeepingTurn(
         serverStore,
         workspaceId,
         message,
         history,
         todayDate,
+        imageAttachment,
       );
       res.json(result);
     } catch (error: unknown) {

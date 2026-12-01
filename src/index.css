@@ -1,16 +1,39 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-sans: "DM Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: "Fraunces", "Noto Serif SC", Georgia, "Songti SC", serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root {
+  --paper-canvas: #f7f4ec;
+  --paper-sheet: #fffdf9;
+  --paper-oat: #efeae0;
+  --paper-border: #e5ddd0;
+  --ink-primary: #24211e;
+  --ink-secondary: #5c564e;
+  --ink-muted: #8c8478;
+  --accent-pine: #2f5d50;
+  --accent-pine-hover: #244a3f;
+  --accent-pine-soft: #eaf1ee;
+  --accent-moss: #367857;
+  --accent-rust: #b6503b;
+  --accent-ochre: #a87424;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    color: #0f172a;
-    background-color: #f8fafc;
+    color: var(--ink-primary);
+    background-color: var(--paper-canvas);
+  }
+
+  body {
+    background-color: var(--paper-canvas);
+    background-image: radial-gradient(rgba(168, 154, 134, 0.16) 0.75px, transparent 0.75px);
+    background-size: 24px 24px;
+    color: var(--ink-primary);
   }
 
   h1, h2, h3, .font-display {
@@ -20,6 +43,12 @@
   code, pre, .font-mono {
     font-family: var(--font-mono);
   }
+}
+
+.paper-sheet {
+  background-color: var(--paper-sheet);
+  border: 1px solid var(--paper-border);
+  box-shadow: 0 1px 2px rgba(36, 33, 30, 0.04);
 }
 
 .tabular-nums {

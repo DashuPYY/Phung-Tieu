@@ -12,6 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
+import { RestorePlan } from '../shared/backupLogic';
 import {
   SanitizedTransactionInput,
   validateBudgetInput,
@@ -312,5 +313,57 @@ export async function revokeFirestoreApiKey(keyId: string): Promise<void> {
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFirestoreBudget(budgetId: string): Promise<void> {
+  const path = `budgets/${budgetId}`;
+  try {
+    await deleteDoc(doc(db, 'budgets', budgetId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Applies a precomputed RestorePlan to Firestore while strictly honoring
+ * immutable createdAt rules and ownership boundaries.
+ */
+export async function restoreFirestoreLedger(
+  userId: string,
+  plan: RestorePlan,
+): Promise<void> {
+  for (const txId of plan.transactionIdsToDelete) {
+    await deleteFirestoreTransaction(txId);
+  }
+
+  for (const tx of plan.transactionsToUpdate) {
+    await updateFirestoreTransaction(tx.id, tx);
+  }
+
+  for (const tx of plan.transactionsToCreate) {
+    const canReuseId =
+      tx.userId === userId &&
+      /^[a-zA-Z0-9_-]{1,128}$/.test(tx.id) &&
+      !tx.id.startsWith('seed_') &&
+      !tx.id.startsWith('imp_');
+    await createFirestoreTransaction(userId, tx, canReuseId ? tx.id : undefined);
+  }
+
+  for (const bId of plan.budgetIdsToDelete) {
+    await deleteFirestoreBudget(bId);
+  }
+
+  for (const item of plan.budgetsToUpdate) {
+    await upsertFirestoreBudget(
+      userId,
+      item.existingId,
+      item.budget.category,
+      item.budget.monthlyLimit,
+    );
+  }
+
+  for (const b of plan.budgetsToCreate) {
+    await upsertFirestoreBudget(userId, undefined, b.category, b.monthlyLimit);
   }
 }

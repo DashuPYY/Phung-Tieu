@@ -368,13 +368,13 @@ print(mcp_resp.json())`;
   return (
     <div className="space-y-6">
       {/* Endpoints Summary */}
-      <section aria-label="接口端点信息" className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+      <section aria-label="接口端点信息" className="paper-sheet rounded-xl p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h2 className="font-display text-base font-semibold text-slate-900">
+            <h2 className="font-display text-base font-semibold text-[#24211E]">
               MCP Streamable HTTP 与 OpenAPI 3.1 接口
             </h2>
-            <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-2xl">
+            <p className="text-xs text-[#6B655D] mt-1 leading-relaxed max-w-2xl">
               可直接接入 Claude Desktop、Cursor、Cherry Studio、Dify 或自定义 FastAPI / Python 脚本，由外部 AI Agent 自动记录与查询账单数据。
             </p>
           </div>
@@ -383,19 +383,19 @@ print(mcp_resp.json())`;
               href="/docs"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-teal-700 hover:text-teal-800 whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-[#2F5D50] hover:text-[#244A3F] whitespace-nowrap"
             >
               <span>API 文档 (/docs)</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
-            <span className="text-slate-300" aria-hidden="true">
+            <span className="text-[#D6CCBC]" aria-hidden="true">
               /
             </span>
             <a
               href="/openapi.json"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-teal-700 hover:text-teal-800 whitespace-nowrap"
+              className="inline-flex items-center gap-1 text-[#2F5D50] hover:text-[#244A3F] whitespace-nowrap"
             >
               <span>OpenAPI Schema</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -404,66 +404,66 @@ print(mcp_resp.json())`;
         </div>
 
         {isPrivatePreviewHost && (
-          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
+          <div className="p-3.5 bg-[#FAF3E6] border border-[#E7D3AD] rounded-lg text-xs text-[#7D5718] leading-relaxed">
             当前域名属于私有开发预览环境（需浏览器 Google 账号鉴权），本机外部 AI 客户端直接访问该域名会被鉴权网关拦截。外部调用请先在右上角发布/分享获得公开访问地址，或导出项目后在本地运行{' '}
-            <code className="font-mono bg-amber-100/80 px-1 py-0.5 rounded">npm run dev</code>
+            <code className="font-mono bg-[#F2E5CB] px-1 py-0.5 rounded">npm run dev</code>
             （连接 <code className="font-mono">http://localhost:3000/mcp</code> 或{' '}
             <code className="font-mono">/sse</code>），或直接使用下方「本地 Stdio」配置免服务直连。
           </div>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3">
+          <div className="p-4 bg-[#F7F4EC] border border-[#E5DDD0] rounded-lg flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">MCP Streamable HTTP</p>
-              <p className="mt-1 font-mono text-xs text-slate-900 truncate">{mcpUrl}</p>
+              <p className="text-xs font-medium text-[#7A7368]">MCP Streamable HTTP</p>
+              <p className="mt-1 font-mono text-xs text-[#24211E] truncate">{mcpUrl}</p>
             </div>
             <button
               type="button"
               onClick={() => handleCopy('mcp-url', mcpUrl)}
               aria-label="复制 MCP Streamable HTTP 端点地址"
-              className="p-2 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-md shrink-0"
+              className="p-2 text-[#5C564E] hover:text-[#24211E] bg-[#FFFDF9] border border-[#DDD4C4] rounded-md shrink-0 transition-colors"
             >
               {copiedId === 'mcp-url' ? (
-                <Check className="w-4 h-4 text-teal-700" />
+                <Check className="w-4 h-4 text-[#2F5D50]" />
               ) : (
                 <Copy className="w-4 h-4" />
               )}
             </button>
           </div>
 
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3">
+          <div className="p-4 bg-[#F7F4EC] border border-[#E5DDD0] rounded-lg flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">MCP Classic SSE</p>
-              <p className="mt-1 font-mono text-xs text-slate-900 truncate">{sseUrl}</p>
+              <p className="text-xs font-medium text-[#7A7368]">MCP Classic SSE</p>
+              <p className="mt-1 font-mono text-xs text-[#24211E] truncate">{sseUrl}</p>
             </div>
             <button
               type="button"
               onClick={() => handleCopy('sse-url', sseUrl)}
               aria-label="复制 MCP SSE 端点地址"
-              className="p-2 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-md shrink-0"
+              className="p-2 text-[#5C564E] hover:text-[#24211E] bg-[#FFFDF9] border border-[#DDD4C4] rounded-md shrink-0 transition-colors"
             >
               {copiedId === 'sse-url' ? (
-                <Check className="w-4 h-4 text-teal-700" />
+                <Check className="w-4 h-4 text-[#2F5D50]" />
               ) : (
                 <Copy className="w-4 h-4" />
               )}
             </button>
           </div>
 
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg flex items-center justify-between gap-3">
+          <div className="p-4 bg-[#F7F4EC] border border-[#E5DDD0] rounded-lg flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs font-medium text-slate-500">REST API (OpenAPI 3.1)</p>
-              <p className="mt-1 font-mono text-xs text-slate-900 truncate">{apiBase}</p>
+              <p className="text-xs font-medium text-[#7A7368]">REST API (OpenAPI 3.1)</p>
+              <p className="mt-1 font-mono text-xs text-[#24211E] truncate">{apiBase}</p>
             </div>
             <button
               type="button"
               onClick={() => handleCopy('api-url', apiBase)}
               aria-label="复制 REST API 地址"
-              className="p-2 text-slate-500 hover:text-slate-900 bg-white border border-slate-200 rounded-md shrink-0"
+              className="p-2 text-[#5C564E] hover:text-[#24211E] bg-[#FFFDF9] border border-[#DDD4C4] rounded-md shrink-0 transition-colors"
             >
               {copiedId === 'api-url' ? (
-                <Check className="w-4 h-4 text-teal-700" />
+                <Check className="w-4 h-4 text-[#2F5D50]" />
               ) : (
                 <Copy className="w-4 h-4" />
               )}
@@ -473,13 +473,13 @@ print(mcp_resp.json())`;
       </section>
 
       {/* Live Interactive MCP & REST Playground */}
-      <section aria-label="在线 MCP 与 REST 联调沙盒" className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+      <section aria-label="在线 MCP 与 REST 联调沙盒" className="paper-sheet rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-sm font-semibold text-slate-900">
+            <h2 className="font-display text-sm font-semibold text-[#24211E]">
               在线接口联调台（真实写入账本）
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#6B655D] mt-0.5">
               直接向后端 /mcp 或 /api/v1 发送真实请求，写入成功后账单会立即同步至「账单总览」。
             </p>
           </div>
@@ -487,7 +487,7 @@ print(mcp_resp.json())`;
             type="button"
             disabled={runningPlayground}
             onClick={handleRunPlayground}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#FFFDF9] bg-[#2F5D50] hover:bg-[#244A3F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
           >
             <Play className="w-3.5 h-3.5" />
             <span>{runningPlayground ? '请求执行中...' : '发送真实请求'}</span>
@@ -495,7 +495,7 @@ print(mcp_resp.json())`;
         </div>
 
         {/* Preset buttons */}
-        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-lg">
+        <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#EFEAE0] border border-[#E2D9C8] rounded-lg">
           {(
             [
               ['mcp_record_transaction', 'MCP: record_transaction'],
@@ -511,8 +511,8 @@ print(mcp_resp.json())`;
               onClick={() => selectActionPreset(id)}
               className={`px-3 py-1.5 text-xs font-mono font-medium rounded-md transition-colors whitespace-nowrap ${
                 selectedAction === id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#FFFDF9] text-[#24211E] shadow-xs'
+                  : 'text-[#5C564E] hover:text-[#24211E]'
               }`}
             >
               {label}
@@ -522,7 +522,7 @@ print(mcp_resp.json())`;
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="space-y-1.5">
-            <label htmlFor="playground-body" className="block text-xs font-medium text-slate-600">
+            <label htmlFor="playground-body" className="block text-xs font-medium text-[#5C564E]">
               请求载荷 (JSON)
             </label>
             <textarea
@@ -535,26 +535,26 @@ print(mcp_resp.json())`;
                   ? 'GET 请求无需请求体'
                   : '输入 JSON 请求体'
               }
-              className="w-full h-[280px] resize-none p-3.5 font-mono text-xs bg-slate-950 text-slate-100 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-700 disabled:opacity-60"
+              className="w-full h-[280px] resize-none p-3.5 font-mono text-xs bg-[#24211E] text-[#F7F4EC] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2F5D50] disabled:opacity-60"
             />
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-600">服务端实时响应</span>
+              <span className="font-medium text-[#5C564E]">服务端实时响应</span>
               {playgroundResult && (
-                <span className="font-mono tabular-nums text-slate-500">
+                <span className="font-mono tabular-nums text-[#7A7368]">
                   HTTP {playgroundResult.status} · {playgroundResult.durationMs}ms
                 </span>
               )}
             </div>
             <pre
               data-testid="playground-response"
-              className="h-[280px] overflow-auto p-3.5 font-mono text-xs bg-slate-950 text-emerald-300 rounded-lg m-0"
+              className="h-[280px] overflow-auto p-3.5 font-mono text-xs bg-[#24211E] text-[#B8DCCB] rounded-lg m-0"
             >
               {playgroundResult
                 ? playgroundResult.body
-                : '// 点击右上角「发送真实请求」执行 MCP JSON-RPC 或 REST API 调用'}
+                : '点击右上角「发送真实请求」执行 MCP JSON-RPC 或 REST API 调用'}
             </pre>
           </div>
         </div>
@@ -565,11 +565,11 @@ print(mcp_resp.json())`;
         {/* API Keys (5 cols) */}
         <section
           aria-label="API 密钥管理"
-          className="xl:col-span-5 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          className="xl:col-span-5 paper-sheet rounded-xl p-6 space-y-4"
         >
           <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-slate-500" />
-            <h2 className="font-display text-sm font-semibold text-slate-900">API 访问密钥</h2>
+            <KeyRound className="w-4 h-4 text-[#2F5D50]" />
+            <h2 className="font-display text-sm font-semibold text-[#24211E]">API 访问密钥</h2>
           </div>
 
           <form onSubmit={handleCreateKey} className="flex gap-2">
@@ -583,12 +583,12 @@ print(mcp_resp.json())`;
               value={newKeyLabel}
               onChange={(e) => setNewKeyLabel(e.target.value)}
               placeholder="例如：Claude Desktop / Cursor"
-              className="flex-1 px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:bg-white focus:outline-none focus:border-teal-700"
+              className="flex-1 px-3 py-2 text-xs bg-[#F7F4EC] border border-[#DDD4C4] rounded-lg text-[#24211E] placeholder:text-[#9A9287] focus:bg-[#FFFDF9] focus:outline-none focus:border-[#2F5D50]"
             />
             <button
               type="submit"
               disabled={creatingKey}
-              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-3.5 py-2 text-xs font-medium text-[#FFFDF9] bg-[#24211E] hover:bg-[#3A3530] disabled:opacity-50 rounded-lg whitespace-nowrap transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
               <span>生成密钥</span>
@@ -596,21 +596,21 @@ print(mcp_resp.json())`;
           </form>
 
           {keyError && (
-            <p role="alert" className="text-xs text-rose-700">
+            <p role="alert" className="text-xs text-[#B6503B]">
               {keyError}
             </p>
           )}
 
           {createdRawKey && (
-            <div className="p-3.5 bg-teal-50 border border-teal-200 rounded-lg space-y-2">
+            <div className="p-3.5 bg-[#EAF1EE] border border-[#C5D7D0] rounded-lg space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-teal-900">
+                <span className="text-xs font-medium text-[#244A3F]">
                   新密钥已生成（仅展示这一次，请及时保存）
                 </span>
                 <button
                   type="button"
                   onClick={() => handleCopy('new-key', createdRawKey)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-teal-800 hover:text-teal-950"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#2F5D50] hover:text-[#1F4137]"
                 >
                   {copiedId === 'new-key' ? (
                     <>
@@ -625,21 +625,21 @@ print(mcp_resp.json())`;
                   )}
                 </button>
               </div>
-              <code className="block font-mono text-[11px] text-teal-950 break-all bg-white/80 p-2 rounded border border-teal-200/70">
+              <code className="block font-mono text-[11px] text-[#24211E] break-all bg-[#FFFDF9] p-2 rounded border border-[#C5D7D0]">
                 {createdRawKey}
               </code>
             </div>
           )}
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-[#EFE9DE]">
             {apiKeys.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4">暂无已创建的长期 API 密钥。</p>
+              <p className="text-xs text-[#8C8478] py-4">暂无已创建的长期 API 密钥。</p>
             ) : (
               apiKeys.map((k) => (
                 <div key={k.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-900 truncate">{k.label}</p>
-                    <p className="text-[11px] font-mono text-slate-500 mt-0.5">
+                    <p className="text-xs font-medium text-[#24211E] truncate">{k.label}</p>
+                    <p className="text-[11px] font-mono text-[#7A7368] mt-0.5">
                       {k.keyPrefix} · {k.status === 'active' ? '生效中' : '已吊销'}
                     </p>
                   </div>
@@ -648,7 +648,7 @@ print(mcp_resp.json())`;
                       type="button"
                       onClick={() => onRevokeKey(k.id)}
                       aria-label={`吊销密钥 ${k.label}`}
-                      className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors"
+                      className="p-1.5 text-[#8C8478] hover:text-[#B6503B] hover:bg-[#FBF0ED] rounded-md transition-colors"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -662,10 +662,10 @@ print(mcp_resp.json())`;
         {/* Client Integration Snippets (7 cols) */}
         <section
           aria-label="客户端配置代码"
-          className="xl:col-span-7 bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+          className="xl:col-span-7 paper-sheet rounded-xl p-6 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EFEAE0] border border-[#E2D9C8] rounded-lg">
               {(
                 [
                   ['mcp', 'Streamable HTTP'],
@@ -681,8 +681,8 @@ print(mcp_resp.json())`;
                   onClick={() => setSnippetTab(tab)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     snippetTab === tab
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#FFFDF9] text-[#24211E] shadow-xs'
+                      : 'text-[#5C564E] hover:text-[#24211E]'
                   }`}
                 >
                   {label}
@@ -693,11 +693,11 @@ print(mcp_resp.json())`;
             <button
               type="button"
               onClick={() => handleCopy('snippet', snippets[snippetTab])}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#46413B] bg-[#EFEAE0] hover:bg-[#E5DDD0] border border-[#DDD4C4] rounded-lg transition-colors whitespace-nowrap"
             >
               {copiedId === 'snippet' ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-teal-700" />
+                  <Check className="w-3.5 h-3.5 text-[#2F5D50]" />
                   <span>已复制配置</span>
                 </>
               ) : (
@@ -709,7 +709,7 @@ print(mcp_resp.json())`;
             </button>
           </div>
 
-          <pre className="p-4 font-mono text-xs bg-slate-950 text-slate-100 rounded-lg overflow-x-auto leading-relaxed">
+          <pre className="p-4 font-mono text-xs bg-[#24211E] text-[#F7F4EC] rounded-lg overflow-x-auto leading-relaxed">
             {snippets[snippetTab]}
           </pre>
         </section>

@@ -35,19 +35,19 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-            <div className="flex items-center gap-3 text-rose-700">
+        <div className="min-h-screen bg-[#F7F4EC] flex items-center justify-center p-6">
+          <div className="max-w-md w-full paper-sheet rounded-xl p-6 space-y-4">
+            <div className="flex items-center gap-3 text-[#B6503B]">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h1 className="text-base font-semibold text-slate-900">页面渲染遇到问题</h1>
+              <h1 className="font-display text-base font-semibold text-[#24211E]">页面渲染遇到问题</h1>
             </div>
-            <p className="text-sm text-slate-600 leading-relaxed break-words">
+            <p className="text-sm text-[#5C564E] leading-relaxed break-words">
               {this.state.message}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#FFFDF9] bg-[#2F5D50] hover:bg-[#244A3F] rounded-lg transition-colors"
             >
               <RotateCcw className="w-4 h-4" />
               重新加载页面

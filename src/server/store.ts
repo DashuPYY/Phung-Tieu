@@ -8,11 +8,14 @@ import {
   getCurrentMonthString,
   validateTransactionInput,
 } from '../shared/ledgerLogic';
+import { createDefaultAiSettings } from '../shared/aiSettingsLogic';
 import {
+  CategoryBudget,
   SEED_BUDGETS,
   SEED_TRANSACTIONS,
   Transaction,
   TransactionInput,
+  WorkspaceAiSettings,
 } from '../shared/types';
 
 export interface StoredApiKey {
@@ -36,6 +39,8 @@ export interface InboundEvent {
 
 interface PersistedState {
   workspaces: Record<string, Transaction[]>;
+  workspaceBudgets?: Record<string, CategoryBudget[]>;
+  workspaceAiSettings?: Record<string, WorkspaceAiSettings>;
   apiKeys: StoredApiKey[];
   inboundQueues: Record<string, InboundEvent[]>;
 }
@@ -62,6 +67,8 @@ export function generateApiKey(prefix: 'lmcp_' | 'lmcp_sbx_' = 'lmcp_'): {
 
 export class LedgerServerStore {
   private workspaces = new Map<string, Transaction[]>();
+  private workspaceBudgets = new Map<string, CategoryBudget[]>();
+  private workspaceAiSettings = new Map<string, WorkspaceAiSettings>();
   private apiKeys = new Map<string, StoredApiKey>();
   private inboundQueues = new Map<string, InboundEvent[]>();
   private persistToDisk: boolean;
@@ -82,6 +89,20 @@ export class LedgerServerStore {
         for (const [wid, txs] of Object.entries(parsed.workspaces)) {
           if (Array.isArray(txs)) {
             this.workspaces.set(wid, txs);
+          }
+        }
+      }
+      if (parsed.workspaceBudgets) {
+        for (const [wid, bgs] of Object.entries(parsed.workspaceBudgets)) {
+          if (Array.isArray(bgs)) {
+            this.workspaceBudgets.set(wid, bgs);
+          }
+        }
+      }
+      if (parsed.workspaceAiSettings) {
+        for (const [wid, cfg] of Object.entries(parsed.workspaceAiSettings)) {
+          if (cfg && typeof cfg === 'object') {
+            this.workspaceAiSettings.set(wid, cfg);
           }
         }
       }
@@ -107,6 +128,8 @@ export class LedgerServerStore {
     try {
       const state: PersistedState = {
         workspaces: Object.fromEntries(this.workspaces.entries()),
+        workspaceBudgets: Object.fromEntries(this.workspaceBudgets.entries()),
+        workspaceAiSettings: Object.fromEntries(this.workspaceAiSettings.entries()),
         apiKeys: Array.from(this.apiKeys.values()),
         inboundQueues: Object.fromEntries(this.inboundQueues.entries()),
       };
@@ -118,6 +141,22 @@ export class LedgerServerStore {
     }
   }
 
+  getAiSettings(workspaceId: string): WorkspaceAiSettings {
+    const existing = this.workspaceAiSettings.get(workspaceId);
+    if (existing) return existing;
+    return createDefaultAiSettings({
+      openaiChatModel: process.env.OPENAI_COMPAT_CHAT_MODEL,
+      openaiVisionModel: process.env.OPENAI_COMPAT_VISION_MODEL,
+      openaiSttModel: process.env.OPENAI_COMPAT_STT_MODEL,
+    });
+  }
+
+  saveAiSettings(workspaceId: string, settings: WorkspaceAiSettings): WorkspaceAiSettings {
+    this.workspaceAiSettings.set(workspaceId, settings);
+    this.saveToDisk();
+    return settings;
+  }
+
   ensureWorkspace(workspaceId: string, seedIfEmpty = false): Transaction[] {
     let existing = this.workspaces.get(workspaceId);
     if (!existing) {
@@ -125,18 +164,63 @@ export class LedgerServerStore {
         ? SEED_TRANSACTIONS.map((tx) => ({ ...tx, userId: workspaceId }))
         : [];
       this.workspaces.set(workspaceId, existing);
+      if (seedIfEmpty && !this.workspaceBudgets.has(workspaceId)) {
+        this.workspaceBudgets.set(
+          workspaceId,
+          SEED_BUDGETS.map((b) => ({ ...b, userId: workspaceId })),
+        );
+      }
       this.saveToDisk();
     }
     return existing;
   }
 
-  syncWorkspaceSnapshot(workspaceId: string, transactions: Transaction[]): void {
+  syncWorkspaceSnapshot(
+    workspaceId: string,
+    transactions: Transaction[],
+    budgets?: CategoryBudget[],
+  ): void {
     const cleaned = transactions.slice(0, 1000).map((tx) => ({
       ...tx,
       userId: workspaceId,
     }));
     this.workspaces.set(workspaceId, cleaned);
+    if (Array.isArray(budgets)) {
+      const cleanedBudgets = budgets.slice(0, 50).map((b) => ({
+        ...b,
+        userId: workspaceId,
+      }));
+      this.workspaceBudgets.set(workspaceId, cleanedBudgets);
+    }
     this.saveToDisk();
+  }
+
+  getWorkspaceBudgets(workspaceId: string): CategoryBudget[] {
+    return this.workspaceBudgets.get(workspaceId) ?? [];
+  }
+
+  getAllWorkspaceSnapshots(): {
+    workspaceId: string;
+    transactions: Transaction[];
+    budgets: CategoryBudget[];
+  }[] {
+    const ids = new Set<string>([
+      ...this.workspaces.keys(),
+      ...this.workspaceBudgets.keys(),
+    ]);
+    const snapshots: {
+      workspaceId: string;
+      transactions: Transaction[];
+      budgets: CategoryBudget[];
+    }[] = [];
+    for (const workspaceId of ids) {
+      snapshots.push({
+        workspaceId,
+        transactions: this.workspaces.get(workspaceId) ?? [],
+        budgets: this.workspaceBudgets.get(workspaceId) ?? [],
+      });
+    }
+    return snapshots;
   }
 
   createApiKey(

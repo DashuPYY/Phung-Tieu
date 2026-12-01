@@ -104,23 +104,26 @@ export function TransactionModal({
     }
   };
 
+  const inputClass =
+    'w-full px-3 py-2 text-sm bg-[#F7F4EC] border border-[#DDD4C4] rounded-lg text-[#24211E] focus:bg-[#FFFDF9] focus:outline-none focus:border-[#2F5D50] focus:ring-2 focus:ring-[#2F5D50]/15';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#24211E]/40 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="tx-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 id="tx-modal-title" className="font-display text-base font-semibold text-slate-900">
-            {editing ? '编辑账单记录' : '新增账单记录'}
+      <div className="bg-[#FFFDF9] border border-[#E5DDD0] rounded-xl w-full max-w-lg overflow-hidden shadow-[0_12px_36px_rgba(36,33,30,0.14)]">
+        <div className="px-6 py-4 border-b border-[#EAE3D7] flex items-center justify-between">
+          <h2 id="tx-modal-title" className="font-display text-base font-semibold text-[#24211E]">
+            {editing ? '编辑手账记录' : '记一笔新账单'}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md focus-visible:outline-2 focus-visible:outline-teal-700"
+            className="p-1.5 text-[#8C8478] hover:text-[#24211E] rounded-md focus-visible:outline-2 focus-visible:outline-[#2F5D50]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -128,14 +131,14 @@ export function TransactionModal({
 
         <form onSubmit={handleSubmit} noValidate className="p-6 space-y-4">
           {/* Type segmented control */}
-          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#EFEAE0] border border-[#E2D9C8] rounded-lg">
             <button
               type="button"
               onClick={() => handleTypeChange('expense')}
               className={`py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
                 type === 'expense'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#FFFDF9] text-[#24211E] shadow-xs'
+                  : 'text-[#5C564E] hover:text-[#24211E]'
               }`}
             >
               支出
@@ -145,8 +148,8 @@ export function TransactionModal({
               onClick={() => handleTypeChange('income')}
               className={`py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
                 type === 'income'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[#FFFDF9] text-[#24211E] shadow-xs'
+                  : 'text-[#5C564E] hover:text-[#24211E]'
               }`}
             >
               收入
@@ -156,7 +159,7 @@ export function TransactionModal({
           {errors.length > 0 && (
             <div
               role="alert"
-              className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 space-y-1"
+              className="p-3 bg-[#FBF0ED] border border-[#ECCAC2] rounded-lg text-xs text-[#9C3F2C] space-y-1"
             >
               {errors.map((msg) => (
                 <p key={msg}>{msg}</p>
@@ -166,7 +169,7 @@ export function TransactionModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
-              <label htmlFor="tx-amount" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-amount" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 金额
               </label>
               <input
@@ -178,19 +181,19 @@ export function TransactionModal({
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="0.00"
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={`${inputClass} font-mono tabular-nums`}
               />
             </div>
 
             <div>
-              <label htmlFor="tx-currency" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-currency" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 币种
               </label>
               <select
                 id="tx-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={inputClass}
               >
                 {CURRENCIES.map((c) => (
                   <option key={c.code} value={c.code}>
@@ -203,14 +206,14 @@ export function TransactionModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="tx-category" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-category" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 分类
               </label>
               <select
                 id="tx-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={inputClass}
               >
                 {categories.map((cat) => (
                   <option key={cat} value={cat}>
@@ -221,7 +224,7 @@ export function TransactionModal({
             </div>
 
             <div>
-              <label htmlFor="tx-date" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-date" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 日期
               </label>
               <input
@@ -230,14 +233,14 @@ export function TransactionModal({
                 required
                 value={occurredOn}
                 onChange={(e) => setOccurredOn(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={`${inputClass} font-mono tabular-nums`}
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="tx-merchant" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-merchant" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 商户 / 对方名称
               </label>
               <input
@@ -247,19 +250,19 @@ export function TransactionModal({
                 value={merchant}
                 onChange={(e) => setMerchant(e.target.value)}
                 placeholder="例如：星巴克、盒马鲜生"
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={inputClass}
               />
             </div>
 
             <div>
-              <label htmlFor="tx-payment" className="block text-xs font-medium text-slate-700 mb-1.5">
+              <label htmlFor="tx-payment" className="block text-xs font-medium text-[#5C564E] mb-1.5">
                 支付方式
               </label>
               <select
                 id="tx-payment"
                 value={paymentMethod}
                 onChange={(e) => setPaymentMethod(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+                className={inputClass}
               >
                 {PAYMENT_METHODS.map((pm) => (
                   <option key={pm} value={pm}>
@@ -271,7 +274,7 @@ export function TransactionModal({
           </div>
 
           <div>
-            <label htmlFor="tx-note" className="block text-xs font-medium text-slate-700 mb-1.5">
+            <label htmlFor="tx-note" className="block text-xs font-medium text-[#5C564E] mb-1.5">
               备注
             </label>
             <input
@@ -281,24 +284,24 @@ export function TransactionModal({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="补充说明消费内容或报销信息"
-              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700 focus:ring-2 focus:ring-teal-700/15"
+              className={inputClass}
             />
           </div>
 
-          <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
+          <div className="pt-3 flex items-center justify-end gap-3 border-t border-[#EAE3D7]">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              className="px-4 py-2 text-sm font-medium text-[#5C564E] hover:text-[#24211E] bg-[#EFEAE0] hover:bg-[#E5DDD0] rounded-lg transition-colors whitespace-nowrap"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-5 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+              className="px-5 py-2 text-sm font-medium text-[#FFFDF9] bg-[#2F5D50] hover:bg-[#244A3F] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
             >
-              {submitting ? '正在保存...' : editing ? '保存修改' : '确认记账'}
+              {submitting ? '正在保存...' : editing ? '保存修改' : '确认入账'}
             </button>
           </div>
         </form>

@@ -102,6 +102,77 @@ export interface AiChatMessage {
   createdAt: string;
   toolTraces?: AiToolTrace[];
   error?: boolean;
+  imagePreviewUrl?: string;
+  transcribedFromVoice?: boolean;
+  providerLabel?: string;
+}
+
+export type AiProviderType = 'gemini' | 'openai_compatible';
+
+export type AiThinkingPreset = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export type AiSttStrategy = 'gemini_builtin' | 'provider';
+
+export interface AiImageAttachment {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/heic';
+  dataBase64: string;
+}
+
+export interface WorkspaceAiSettings {
+  provider: AiProviderType;
+  geminiThinkingLevel: AiThinkingPreset;
+  openaiPreset: string;
+  openaiChatModel: string;
+  openaiVisionModel: string;
+  openaiSttModel: string;
+  sttStrategy: AiSttStrategy;
+  defaultPaymentMethod: string;
+  customInstruction: string;
+  updatedAt: string;
+}
+
+export interface AiEnvStatus {
+  geminiConfigured: boolean;
+  openaiBaseUrlConfigured: boolean;
+  openaiBaseUrlHost: string | null;
+  openaiApiKeyConfigured: boolean;
+  allowLocalEndpoint: boolean;
+  builtinChatModel: string;
+  builtinSttModel: string;
+  envOpenaiChatModel: string | null;
+  envOpenaiVisionModel: string | null;
+  envOpenaiSttModel: string | null;
+}
+
+export type BackupTrigger = 'startup' | 'manual' | 'pre_restore';
+
+export type RestoreMode = 'merge' | 'replace';
+
+export interface BackupMetadata {
+  id: string;
+  trigger: BackupTrigger;
+  note: string;
+  createdAt: string;
+  transactionCount: number;
+  budgetCount: number;
+  sizeBytes: number;
+}
+
+export interface BackupSnapshot {
+  version: 1;
+  id: string;
+  trigger: BackupTrigger;
+  note: string;
+  createdAt: string;
+  transactions: Transaction[];
+  budgets: CategoryBudget[];
+}
+
+export interface BackupPolicyInfo {
+  autoBackupOnStartup: boolean;
+  maxRetained: number;
+  backupDirLabel: string;
+  lastStartupRunAt: string | null;
 }
 
 export const EXPENSE_CATEGORIES = [

@@ -9,3 +9,4 @@ coverage/
 
 .ledger-server-state.json
 .ledger-server-state.json.tmp
+backups/
