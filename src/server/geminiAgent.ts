@@ -27,8 +27,91 @@ import {
 } from '../shared/types';
 import { LedgerServerStore } from './store';
 
-const BUILTIN_CHAT_MODEL = 'gemini-4-hydrogen';
-const BUILTIN_STT_MODEL = 'gemini-3.5-transcribe';
+const BUILTIN_CHAT_MODEL =
+  process.env.GEMINI_CHAT_MODEL?.trim() || 'gemini-3.5-flash-lite';
+const BUILTIN_CHAT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+];
+const BUILTIN_STT_MODEL =
+  process.env.GEMINI_STT_MODEL?.trim() || 'gemini-3.5-flash-lite';
+const BUILTIN_STT_FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3-flash-preview',
+];
+
+function getErrorStatus(err: unknown): number {
+  return typeof err === 'object' && err !== null && 'status' in err
+    ? Number((err as { status?: unknown }).status)
+    : NaN;
+}
+
+function isModelUnavailableError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 404) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return /404|NOT_FOUND|no longer available|not found for API version/i.test(msg);
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily/i.test(msg);
+}
+
+function formatGeminiApiError(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (isModelUnavailableError(err)) {
+    return new Error(
+      '内置 Gemini 模型版本已调整或暂不可用（404），可在 .env 中设置 GEMINI_CHAT_MODEL 或在「AI 模型设置」中切换外部接口。',
+    );
+  }
+  if (/503|UNAVAILABLE|high demand|overloaded/i.test(raw)) {
+    return new Error(
+      'Google Gemini 官方模型当前请求高峰过载（503），自动重试与备用模型切换后仍繁忙，请稍等几秒再试，或在「AI 模型设置」中临时切换至外部兼容接口。',
+    );
+  }
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+    return new Error('Gemini API 配额或请求频率达到上限（429），请稍后再试。');
+  }
+  return err instanceof Error ? err : new Error(raw);
+}
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  primaryModel: string,
+  fallbackModels: string[],
+  buildParams: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0],
+) {
+  const candidates = [primaryModel, ...fallbackModels.filter((m) => m !== primaryModel)];
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const model = candidates[i];
+    const maxAttempts = i === 0 ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const response = await ai.models.generateContent(buildParams(model));
+        return { response, usedModel: model };
+      } catch (err) {
+        lastErr = err;
+        if (isModelUnavailableError(err)) {
+          break;
+        }
+        if (!isTransientGeminiError(err)) {
+          throw err;
+        }
+        if (attempt + 1 < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        }
+      }
+    }
+  }
+  throw formatGeminiApiError(lastErr);
+}
 
 let cachedAi: GoogleGenAI | null = null;
 
@@ -403,18 +486,24 @@ async function runGeminiBookkeepingTurn(
   const toolTraces: AiToolTrace[] = [];
   const added: Transaction[] = [];
   const deletedIds: string[] = [];
-  const providerLabel = `内置多模态 · ${BUILTIN_CHAT_MODEL}`;
+  let activeModel = BUILTIN_CHAT_MODEL;
 
   for (let step = 0; step < 5; step += 1) {
-    const response = await ai.models.generateContent({
-      model: BUILTIN_CHAT_MODEL,
-      contents,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: mapThinkingLevel(settings.geminiThinkingLevel) },
-        tools: [{ functionDeclarations: BOOKKEEPING_TOOLS }],
-      },
-    });
+    const { response, usedModel } = await generateContentWithRetry(
+      ai,
+      BUILTIN_CHAT_MODEL,
+      BUILTIN_CHAT_FALLBACK_MODELS,
+      (model) => ({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: mapThinkingLevel(settings.geminiThinkingLevel) },
+          tools: [{ functionDeclarations: BOOKKEEPING_TOOLS }],
+        },
+      }),
+    );
+    activeModel = usedModel;
 
     const modelContent = response.candidates?.[0]?.content;
     const functionCalls = response.functionCalls;
@@ -425,7 +514,7 @@ async function runGeminiBookkeepingTurn(
         toolTraces,
         added,
         deletedIds,
-        providerLabel,
+        providerLabel: `内置多模态 · ${activeModel}`,
       };
     }
 
@@ -471,7 +560,7 @@ async function runGeminiBookkeepingTurn(
     toolTraces,
     added,
     deletedIds,
-    providerLabel,
+    providerLabel: `内置多模态 · ${activeModel}`,
   };
 }
 
@@ -740,24 +829,29 @@ export async function transcribeBookkeepingAudio(
     };
   }
 
-  // Built-in Gemini Audio Transcription (`gemini-3.5-transcribe`)
+  // Built-in Gemini Audio Transcription
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: BUILTIN_STT_MODEL,
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType,
-            data: cleanBase64,
+  const { response, usedModel } = await generateContentWithRetry(
+    ai,
+    BUILTIN_STT_MODEL,
+    BUILTIN_STT_FALLBACK_MODELS,
+    (model) => ({
+      model,
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: cleanBase64,
+            },
           },
-        },
-        {
-          text: '请准确转写这段中文或中英混合的记账语音，完整保留金额数字、商户名称、支付方式和日期，只输出转写文本本身，不要添加前缀或解释。',
-        },
-      ],
-    },
-  });
+          {
+            text: '请准确转写这段中文或中英混合的记账语音，完整保留金额数字、商户名称、支付方式和日期，只输出转写文本本身，不要添加前缀或解释。',
+          },
+        ],
+      },
+    }),
+  );
 
   const text = (response.text ?? '').trim();
   if (!text) {
@@ -766,7 +860,7 @@ export async function transcribeBookkeepingAudio(
 
   return {
     text,
-    providerLabel: `内置语音 · ${BUILTIN_STT_MODEL}`,
+    providerLabel: `内置语音 · ${usedModel}`,
   };
 }
 
@@ -835,18 +929,23 @@ export async function testAiConnectivity(settings: WorkspaceAiSettings): Promise
   }
 
   const ai = getGeminiClient();
-  const response = await ai.models.generateContent({
-    model: BUILTIN_CHAT_MODEL,
-    contents: '请只回复 OK',
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
-  });
+  const { response, usedModel } = await generateContentWithRetry(
+    ai,
+    BUILTIN_CHAT_MODEL,
+    BUILTIN_CHAT_FALLBACK_MODELS,
+    (model) => ({
+      model,
+      contents: '请只回复 OK',
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    }),
+  );
   return {
     ok: Boolean(response.text !== undefined),
     provider: 'gemini',
-    model: BUILTIN_CHAT_MODEL,
+    model: usedModel,
     latencyMs: Date.now() - start,
-    message: `内置多模态通道连接正常（${BUILTIN_CHAT_MODEL} + ${BUILTIN_STT_MODEL}）。`,
+    message: `内置多模态通道连接正常（对话模型：${usedModel}，语音模型：${BUILTIN_STT_MODEL}）。`,
   };
 }
