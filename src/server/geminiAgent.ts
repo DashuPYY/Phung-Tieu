@@ -949,3 +949,162 @@ export async function testAiConnectivity(settings: WorkspaceAiSettings): Promise
     message: `内置多模态通道连接正常（对话模型：${usedModel}，语音模型：${BUILTIN_STT_MODEL}）。`,
   };
 }
+
+export interface ImportCategorizeRequestItem {
+  id: string;
+  platform: 'wechat' | 'alipay';
+  type: 'expense' | 'income';
+  amount: number;
+  merchant: string;
+  note: string;
+  originalCategory: string;
+}
+
+export interface ImportCategorizeResult {
+  results: { id: string; category: string }[];
+  providerLabel: string;
+}
+
+const EXPENSE_CAT_SET: ReadonlySet<string> = new Set(EXPENSE_CATEGORIES);
+const INCOME_CAT_SET: ReadonlySet<string> = new Set(INCOME_CATEGORIES);
+
+function parseCategorizationJson(
+  rawText: string,
+  items: ImportCategorizeRequestItem[],
+): { id: string; category: string }[] {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '');
+  const startIdx = cleaned.indexOf('[');
+  const endIdx = cleaned.lastIndexOf(']');
+  const slice = startIdx !== -1 && endIdx > startIdx ? cleaned.slice(startIdx, endIdx + 1) : cleaned;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(slice);
+  } catch {
+    return [];
+  }
+
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
+      ? ((parsed as { items: unknown[] }).items)
+      : [];
+
+  const itemById = new Map(items.map((it) => [it.id, it]));
+  const validated: { id: string; category: string }[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as { id?: unknown; category?: unknown };
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const category = typeof rec.category === 'string' ? rec.category.trim() : '';
+    if (!id || !category || seen.has(id)) continue;
+    const sourceItem = itemById.get(id);
+    if (!sourceItem) continue;
+    const allowed = sourceItem.type === 'income' ? INCOME_CAT_SET : EXPENSE_CAT_SET;
+    if (!allowed.has(category)) continue;
+    seen.add(id);
+    validated.push({ id, category });
+  }
+
+  return validated;
+}
+
+export async function categorizeImportedTransactions(
+  settings: WorkspaceAiSettings,
+  items: ImportCategorizeRequestItem[],
+): Promise<ImportCategorizeResult> {
+  if (items.length === 0) {
+    return { results: [], providerLabel: '无需分类' };
+  }
+
+  const compactItems = items.slice(0, 40).map((it) => ({
+    id: it.id,
+    type: it.type,
+    platform: it.platform,
+    amount: it.amount,
+    merchant: it.merchant.slice(0, 80),
+    note: it.note.replace(/\[单号:[^\]]+\]/g, '').trim().slice(0, 120),
+    originalCategory: it.originalCategory.slice(0, 32),
+  }));
+
+  const prompt = [
+    '你是个人记账分类专家。请根据每条脱敏账单的商户、商品备注和原平台分类，将其精准归入以下标准分类之一：',
+    `- 支出 (type="expense") 仅允许从以下列表中选择：[${EXPENSE_CATEGORIES.join('、')}]`,
+    `- 收入 (type="income") 仅允许从以下列表中选择：[${INCOME_CATEGORIES.join('、')}]`,
+    settings.customInstruction.trim()
+      ? `- 用户自定义规则：${settings.customInstruction.trim()}`
+      : '',
+    '请严格只输出 JSON 数组，不要输出任何额外解释或 Markdown 标记，格式如下：',
+    '[{"id":"行ID","category":"标准分类名"}]',
+    '',
+    '待分类账单列表：',
+    JSON.stringify(compactItems),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (settings.provider === 'openai_compatible') {
+    const allowLocal = process.env.ALLOW_LOCAL_AI_ENDPOINT === 'true';
+    const urlCheck = validateExternalAiBaseUrl(process.env.OPENAI_COMPAT_BASE_URL, allowLocal);
+    if (!urlCheck.ok) {
+      throw new Error(urlCheck.error);
+    }
+    const apiKey = (process.env.OPENAI_COMPAT_API_KEY ?? '').trim();
+    const isLocal = urlCheck.host.startsWith('localhost') || urlCheck.host.startsWith('127.0.0.1');
+    if (!apiKey && !isLocal) {
+      throw new Error('服务端未配置 OPENAI_COMPAT_API_KEY 环境变量。');
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const res = await fetch(`${urlCheck.normalizedUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: settings.openaiChatModel,
+        messages: [
+          { role: 'system', content: '你只输出严格的 JSON 数组，不包含任何多余文本。' },
+          { role: 'user', content: prompt },
+        ],
+        temperature: 0.1,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as OpenAiChatResponse;
+    if (!res.ok) {
+      throw new Error(
+        `外部模型接口返回错误（${settings.openaiChatModel}）：${data.error?.message || `HTTP ${res.status}`}`,
+      );
+    }
+    const text = data.choices?.[0]?.message?.content ?? '[]';
+    return {
+      results: parseCategorizationJson(text, compactItems),
+      providerLabel: `外部接口 · ${settings.openaiChatModel}`,
+    };
+  }
+
+  const ai = getGeminiClient();
+  const { response, usedModel } = await generateContentWithRetry(
+    ai,
+    BUILTIN_CHAT_MODEL,
+    BUILTIN_CHAT_FALLBACK_MODELS,
+    (model) => ({
+      model,
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+      },
+    }),
+  );
+
+  return {
+    results: parseCategorizationJson(response.text ?? '[]', compactItems),
+    providerLabel: `内置多模态 · ${usedModel}`,
+  };
+}

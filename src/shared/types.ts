@@ -2,7 +2,7 @@ export type TransactionType = 'expense' | 'income';
 
 export type CurrencyCode = 'CNY' | 'USD' | 'EUR' | 'JPY' | 'HKD';
 
-export type TransactionSource = 'manual' | 'ai' | 'mcp' | 'api';
+export type TransactionSource = 'manual' | 'ai' | 'mcp' | 'api' | 'import';
 
 export interface Transaction {
   id: string;
@@ -222,6 +222,7 @@ export const SOURCE_LABELS: Record<TransactionSource, string> = {
   ai: 'AI 记账',
   mcp: 'MCP 写入',
   api: 'REST API',
+  import: '账单导入',
 };
 
 export const FIELD_LIMITS = {

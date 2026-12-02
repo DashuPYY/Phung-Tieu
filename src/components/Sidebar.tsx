@@ -2,6 +2,7 @@ import { User } from 'firebase/auth';
 import {
   ArchiveRestore,
   Bot,
+  FileSpreadsheet,
   LayoutDashboard,
   LogIn,
   LogOut,
@@ -11,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 
-export type NavTab = 'overview' | 'ai' | 'budgets' | 'mcp' | 'backups' | 'settings';
+export type NavTab = 'overview' | 'ai' | 'import' | 'budgets' | 'mcp' | 'backups' | 'settings';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -27,6 +28,7 @@ interface SidebarProps {
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: '账单总览', icon: LayoutDashboard },
   { id: 'ai', label: 'AI 记账助手', icon: Bot },
+  { id: 'import', label: '账单导入', icon: FileSpreadsheet },
   { id: 'budgets', label: '预算与分类', icon: PieChart },
   { id: 'mcp', label: 'MCP & API 接入', icon: Terminal },
   { id: 'backups', label: '数据备份', icon: ArchiveRestore },

@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/aut
 import { AiAssistantView } from './components/AiAssistantView';
 import { AiSettingsView } from './components/AiSettingsView';
 import { BackupsView } from './components/BackupsView';
+import { BillImportView } from './components/BillImportView';
 import { BudgetsView } from './components/BudgetsView';
 import { McpApiView } from './components/McpApiView';
 import { OverviewView } from './components/OverviewView';
@@ -26,7 +27,12 @@ import {
 } from './lib/firestoreLedger';
 import { EncodedAudioFile } from './lib/mediaFiles';
 import { computeRestorePlan } from './shared/backupLogic';
-import { getCurrentMonthString, getTodayDateString } from './shared/ledgerLogic';
+import { AiCategorizeItemInput } from './shared/billImportLogic';
+import {
+  getCurrentMonthString,
+  getTodayDateString,
+  validateTransactionInput,
+} from './shared/ledgerLogic';
 import {
   AiChatMessage,
   AiEnvStatus,
@@ -829,6 +835,128 @@ export default function App() {
     };
   };
 
+  // Bill Import handlers (AI batch categorization + chunked commit)
+  const handleAiCategorizeImport = async (
+    items: AiCategorizeItemInput[],
+  ): Promise<{ results: { id: string; category: string }[]; providerLabel: string }> => {
+    const token = await getAuthToken();
+    if (!token) {
+      throw new Error('会话尚未就绪，请稍后再试。');
+    }
+    const res = await fetch('/api/ai/categorize-import', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ items }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      results?: { id: string; category: string }[];
+      providerLabel?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'AI 批量分类请求失败，请稍后重试。');
+    }
+    return {
+      results: Array.isArray(data.results) ? data.results : [],
+      providerLabel: data.providerLabel || activeProviderSummary,
+    };
+  };
+
+  const handleCommitImportedTransactions = async (
+    inputs: TransactionInput[],
+    options: {
+      createSafetyBackup: boolean;
+      fileNames: string[];
+      onProgress: (done: number, total: number) => void;
+    },
+  ): Promise<{ importedCount: number; skippedCount: number }> => {
+    const total = inputs.length;
+    if (total === 0) {
+      return { importedCount: 0, skippedCount: 0 };
+    }
+
+    if (options.createSafetyBackup && (transactionsRef.current.length > 0 || budgets.length > 0)) {
+      const token = await getAuthToken();
+      if (token) {
+        const fileSummary =
+          options.fileNames.length > 0
+            ? options.fileNames.slice(0, 2).join('、') +
+              (options.fileNames.length > 2 ? ` 等 ${options.fileNames.length} 个文件` : '')
+            : `${total} 笔账单`;
+        await fetch('/api/backups', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            trigger: 'pre_restore',
+            note: `账单导入前自动保护（${fileSummary}）`.slice(0, 120),
+            transactions: transactionsRef.current,
+            budgets,
+          }),
+        })
+          .then(() => refreshBackups())
+          .catch(() => {
+            // Do not block import if safety snapshot fails transiently
+          });
+      }
+    }
+
+    let importedCount = 0;
+    let skippedCount = 0;
+
+    if (user) {
+      const batchSize = 8;
+      for (let i = 0; i < total; i += batchSize) {
+        const chunk = inputs.slice(i, i + batchSize);
+        const settled = await Promise.allSettled(
+          chunk.map((item) => createFirestoreTransaction(user.uid, { ...item, source: 'import' })),
+        );
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') {
+            importedCount += 1;
+          } else {
+            skippedCount += 1;
+          }
+        }
+        options.onProgress(Math.min(i + chunk.length, total), total);
+      }
+      return { importedCount, skippedCount };
+    }
+
+    const now = new Date().toISOString();
+    const created: Transaction[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const validated = validateTransactionInput({ ...inputs[i], source: 'import' });
+      if (!validated.ok || !validated.data) {
+        skippedCount += 1;
+      } else {
+        const clean = validated.data;
+        created.push({
+          id: `imp_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+          userId: 'sandbox',
+          ...clean,
+          createdAt: now,
+          updatedAt: now,
+        });
+        importedCount += 1;
+      }
+      if ((i + 1) % 25 === 0 || i + 1 === total) {
+        options.onProgress(i + 1, total);
+      }
+    }
+
+    if (created.length > 0) {
+      setTransactions((prev) => [...created, ...prev]);
+    }
+
+    return { importedCount, skippedCount };
+  };
+
   return (
     <div className="min-h-screen text-[#24211E] flex">
       <Sidebar
@@ -925,6 +1053,18 @@ export default function App() {
               onSendMessage={handleSendChatMessage}
               onTranscribeAudio={handleTranscribeAudio}
               onOpenSettingsTab={() => setActiveTab('settings')}
+            />
+          )}
+
+          {activeTab === 'import' && (
+            <BillImportView
+              existingTransactions={transactions}
+              selectedMonth={selectedMonth}
+              activeProviderSummary={activeProviderSummary}
+              isSignedIn={Boolean(user)}
+              onAiCategorizeBatch={handleAiCategorizeImport}
+              onCommitImport={handleCommitImportedTransactions}
+              onOpenOverview={() => setActiveTab('overview')}
             />
           )}
 

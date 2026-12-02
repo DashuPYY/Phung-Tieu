@@ -17,7 +17,9 @@ import { validateBackupPayload } from './src/shared/backupLogic';
 import { backupManager } from './src/server/backupManager';
 import { verifyFirebaseBearerToken } from './src/server/firebaseAdmin';
 import {
+  categorizeImportedTransactions,
   getAiEnvStatus,
+  ImportCategorizeRequestItem,
   runAiBookkeepingTurn,
   testAiConnectivity,
   transcribeBookkeepingAudio,
@@ -565,6 +567,60 @@ async function startServer() {
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'AI 记账服务暂时不可用，请稍后重试。';
       console.error('AI bookkeep error:', msg);
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // --- Batch AI Categorization for Imported Bills (max 40 sanitized items per request) ---
+  app.post('/api/ai/categorize-import', resolveWorkspaceAuth, async (req: AuthedRequest, res) => {
+    try {
+      const workspaceId = req.workspaceId!;
+      const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+      const guard = sandboxGuard.checkAiAccess(workspaceId, clientIp, {
+        disableSandboxAi: process.env.DISABLE_SANDBOX_AI === 'true',
+      });
+      if (!guard.ok) {
+        res.status(guard.status).json({ error: guard.message });
+        return;
+      }
+
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0 || rawItems.length > 40) {
+        res.status(400).json({ error: '每次最多提交 1 至 40 条待分类账单记录。' });
+        return;
+      }
+
+      const items: ImportCategorizeRequestItem[] = [];
+      for (const raw of rawItems) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const id = typeof rec.id === 'string' ? rec.id.trim().slice(0, 64) : '';
+        const type = rec.type === 'income' ? 'income' : rec.type === 'expense' ? 'expense' : null;
+        const amount = Number(rec.amount);
+        if (!id || !type || !Number.isFinite(amount) || amount <= 0) continue;
+        items.push({
+          id,
+          platform: rec.platform === 'alipay' ? 'alipay' : 'wechat',
+          type,
+          amount,
+          merchant: typeof rec.merchant === 'string' ? rec.merchant.slice(0, 80) : '',
+          note: typeof rec.note === 'string' ? rec.note.slice(0, 160) : '',
+          originalCategory:
+            typeof rec.originalCategory === 'string' ? rec.originalCategory.slice(0, 32) : '',
+        });
+      }
+
+      if (items.length === 0) {
+        res.status(400).json({ error: '未检测到有效的待分类账单条目。' });
+        return;
+      }
+
+      const settings = serverStore.getAiSettings(workspaceId);
+      const result = await categorizeImportedTransactions(settings, items);
+      res.json(result);
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'AI 批量分类服务暂时不可用，请稍后重试。';
+      console.error('AI categorize-import error:', msg);
       res.status(500).json({ error: msg });
     }
   });

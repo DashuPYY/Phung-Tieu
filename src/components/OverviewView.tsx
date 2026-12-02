@@ -526,6 +526,7 @@ export function OverviewView({
                   <option value="all">全部来源</option>
                   <option value="manual">手动录入</option>
                   <option value="ai">AI 记账</option>
+                  <option value="import">账单导入</option>
                   <option value="mcp">MCP 写入</option>
                   <option value="api">REST API</option>
                 </select>

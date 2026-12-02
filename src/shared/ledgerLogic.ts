@@ -14,7 +14,7 @@ import {
 
 const VALID_CURRENCIES: ReadonlySet<string> = new Set(['CNY', 'USD', 'EUR', 'JPY', 'HKD']);
 const VALID_TYPES: ReadonlySet<string> = new Set(['expense', 'income']);
-const VALID_SOURCES: ReadonlySet<string> = new Set(['manual', 'ai', 'mcp', 'api']);
+const VALID_SOURCES: ReadonlySet<string> = new Set(['manual', 'ai', 'mcp', 'api', 'import']);
 const DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 

@@ -107,7 +107,7 @@
         "source": {
           "type": "string",
           "description": "Origin of the transaction entry.",
-          "enum": ["manual", "ai", "mcp", "api"]
+          "enum": ["manual", "ai", "mcp", "api", "import"]
         },
         "createdAt": {
           "type": "string",

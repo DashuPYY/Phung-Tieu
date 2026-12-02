@@ -334,7 +334,7 @@ export class LedgerServerStore {
       month?: string;
       type?: 'all' | 'expense' | 'income';
       category?: string;
-      source?: 'all' | 'manual' | 'ai' | 'mcp' | 'api';
+      source?: 'all' | 'manual' | 'ai' | 'mcp' | 'api' | 'import';
       search?: string;
       limit?: number;
     },

@@ -46,7 +46,7 @@ export function buildOpenApiSpec(baseUrl: string) {
               type: 'object',
               properties: {
                 id: { type: 'string' },
-                source: { type: 'string', enum: ['manual', 'ai', 'mcp', 'api'] },
+                source: { type: 'string', enum: ['manual', 'ai', 'mcp', 'api', 'import'] },
                 createdAt: { type: 'string', format: 'date-time' },
                 updatedAt: { type: 'string', format: 'date-time' },
               },

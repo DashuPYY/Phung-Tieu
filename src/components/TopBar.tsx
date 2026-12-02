@@ -13,6 +13,7 @@ interface TopBarProps {
 const TAB_TITLES: Record<NavTab, string> = {
   overview: '账单总览',
   ai: 'AI 记账助手',
+  import: '账单导入',
   budgets: '预算与分类',
   mcp: 'MCP & API 接入',
   backups: '数据备份',
