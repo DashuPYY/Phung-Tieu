@@ -51,7 +51,7 @@ interface BillImportViewProps {
       fileNames: string[];
       onProgress: (done: number, total: number) => void;
     },
-  ) => Promise<{ importedCount: number; skippedCount: number }>;
+  ) => Promise<{ importedCount: number; skippedCount: number; firstError?: string }>;
   onOpenOverview: () => void;
 }
 
@@ -91,6 +91,7 @@ export function BillImportView({
   const [importResult, setImportResult] = useState<{
     importedCount: number;
     skippedCount: number;
+    firstError?: string;
   } | null>(null);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -398,9 +399,21 @@ export function BillImportView({
         onProgress: (done, total) => setImportProgress({ done, total }),
       });
 
+      if (res.importedCount === 0) {
+        setErrorMessage(
+          `未能写入任何账单（共 ${res.skippedCount} 笔失败）：${
+            res.firstError || '请检查网络连接，或确认云端 Firestore 安全规则已允许 import 来源。'
+          } 已为您保留当前草稿，可直接重试。`,
+        );
+        return;
+      }
+
       setImportResult(res);
       setRows([]);
       setFileSummaries([]);
+      if (res.skippedCount > 0 && res.firstError) {
+        setErrorMessage(`有 ${res.skippedCount} 笔记录未能写入：${res.firstError}`);
+      }
       setStatusMessage(
         `批量导入完成：成功写入 ${res.importedCount} 笔账单${
           res.skippedCount > 0 ? `，跳过 ${res.skippedCount} 笔异常记录` : ''

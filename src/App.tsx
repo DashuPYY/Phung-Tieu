@@ -872,7 +872,7 @@ export default function App() {
       fileNames: string[];
       onProgress: (done: number, total: number) => void;
     },
-  ): Promise<{ importedCount: number; skippedCount: number }> => {
+  ): Promise<{ importedCount: number; skippedCount: number; firstError?: string }> => {
     const total = inputs.length;
     if (total === 0) {
       return { importedCount: 0, skippedCount: 0 };
@@ -908,6 +908,7 @@ export default function App() {
 
     let importedCount = 0;
     let skippedCount = 0;
+    let firstError: string | undefined;
 
     if (user) {
       const batchSize = 8;
@@ -921,11 +922,23 @@ export default function App() {
             importedCount += 1;
           } else {
             skippedCount += 1;
+            if (!firstError) {
+              firstError =
+                outcome.reason instanceof Error
+                  ? outcome.reason.message
+                  : String(outcome.reason || '云端写入被拒绝。');
+            }
           }
         }
         options.onProgress(Math.min(i + chunk.length, total), total);
+
+        // Fail fast if the very first batch is 100% rejected (e.g. Firestore rules or auth issue)
+        if (i === 0 && importedCount === 0 && skippedCount === chunk.length) {
+          skippedCount = total;
+          break;
+        }
       }
-      return { importedCount, skippedCount };
+      return { importedCount, skippedCount, firstError };
     }
 
     const now = new Date().toISOString();
@@ -934,6 +947,9 @@ export default function App() {
       const validated = validateTransactionInput({ ...inputs[i], source: 'import' });
       if (!validated.ok || !validated.data) {
         skippedCount += 1;
+        if (!firstError) {
+          firstError = validated.errors.join('；') || '账单字段校验未通过。';
+        }
       } else {
         const clean = validated.data;
         created.push({
@@ -954,7 +970,7 @@ export default function App() {
       setTransactions((prev) => [...created, ...prev]);
     }
 
-    return { importedCount, skippedCount };
+    return { importedCount, skippedCount, firstError };
   };
 
   return (
